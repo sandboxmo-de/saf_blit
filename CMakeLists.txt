@@ -7,6 +7,13 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 set(SAF_BLIT_WARNINGS -Wall -Wextra -Werror)
 
+# -DSAF_BLIT_SANITIZE=ON builds everything with ASan and UBSan, stopping at the first report.
+option(SAF_BLIT_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+if(SAF_BLIT_SANITIZE)
+  add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
 add_library(saf_blit src/saf_blit.c)
 target_include_directories(saf_blit PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_options(saf_blit PRIVATE ${SAF_BLIT_WARNINGS})
