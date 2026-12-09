@@ -1,0 +1,348 @@
+// Draws the cases in test/golden_cases.h with SexyAppFramework 1.3's own drawing code and
+// writes the resulting pixels, for test_saf_blit.c to compare saf_blit against.
+//
+// Adapted from the Sandbox core's tools/popcap_goldens/host.cpp at commit c3e29f6, keeping only
+// the blit goldens (the Sandbox's copy also draws text and real art).
+//
+// It compiles against the functions extract.py copies out of the user's SDK, the SDK headers
+// it copies alongside, and the shims in shim/. Build and run it with make_goldens.sh.
+//
+//     host <output file>
+//
+// Displays are faked with plain buffers: a DDImage's surface is memory this program owns, and
+// an image with alpha draws straight onto its bits. Only software paths are reachable; the shims
+// abort if a hardware or 3D path is taken.
+#include "Common.h"
+#include "D3DInterface.h"
+#include "DDImage.h"
+#include "DDInterface.h"
+#include "Graphics.h"
+#include "SexyApp.h"
+#include "SexyAppBase.h"
+
+namespace Sexy {
+SexyAppBase* gSexyAppBase;
+}
+// 1.3 sets this when the display's blue mask is below green and green below red, which holds
+// for both displays here.
+bool gOptimizeSoftwareDrawing = true;
+using namespace Sexy;
+
+#include "Color.cpp"
+#include "Image.cpp"
+#include "NativeDisplay.cpp"
+#include "saf_extracted.inc"
+
+#include "golden_cases.h"
+
+#if SAF_VERSION >= 0x013000
+Image GraphicsState::mStaticImage;
+#else
+Image Graphics::mStaticImage;
+#endif
+const Point* Graphics::mPFPoints;
+
+// ---- the parts of MemoryImage and DDImage the cases never reach -------------------------------
+
+[[noreturn]] static void unreachable(const char* what) {
+  std::fprintf(stderr, "golden host: %s was reached\n", what);
+  std::abort();
+}
+
+#if SAF_VERSION >= 0x013000
+void MemoryImage::PurgeBits() {}
+void MemoryImage::DeleteSWBuffers() {}
+void MemoryImage::Delete3DBuffers() {}
+void MemoryImage::DeleteExtraBuffers() {}
+void MemoryImage::ReInit() {}
+void MemoryImage::Clear() { unreachable("MemoryImage::Clear"); }
+void MemoryImage::ClearRect(const Rect&) { unreachable("MemoryImage::ClearRect"); }
+void MemoryImage::DrawLineAA(double, double, double, double, const Color&, int) { unreachable("DrawLineAA"); }
+void MemoryImage::BltF(Image*, float, float, const Rect&, const Rect&, const Color&, int) { unreachable("BltF"); }
+void MemoryImage::BltRotated(Image*, float, float, const Rect&, const Rect&, const Color&, int, double, float, float) {
+  unreachable("BltRotated");
+}
+void MemoryImage::BltMatrix(Image*, float, float, const SexyMatrix3&, const Rect&, const Color&, int, const Rect&, bool) {
+  unreachable("BltMatrix");
+}
+void MemoryImage::BltTrianglesTex(Image*, const TriVertex[][3], int, const Rect&, const Color&, int, float, float, bool) {
+  unreachable("BltTrianglesTex");
+}
+bool MemoryImage::Palletize() { return false; }
+void MemoryImage::FillScanLinesWithCoverage(Span*, int, const Color&, int, const BYTE*, int, int, int, int) {
+  unreachable("FillScanLinesWithCoverage");
+}
+
+DDImage::~DDImage() { delete mSurface; }
+void DDImage::ReInit() {}
+void DDImage::SetVideoMemory(bool) {}
+void DDImage::RehupFirstPixelTrans() {}
+void DDImage::NormalDrawLineAA(double, double, double, double, const Color&) { unreachable("NormalDrawLineAA"); }
+void DDImage::AdditiveDrawLineAA(double, double, double, double, const Color&) { unreachable("AdditiveDrawLineAA"); }
+void DDImage::FillScanLinesWithCoverage(Span*, int, const Color&, int, const BYTE*, int, int, int, int) {
+  unreachable("FillScanLinesWithCoverage");
+}
+void DDImage::SetSurface(LPDIRECTDRAWSURFACE) { unreachable("SetSurface"); }
+void DDImage::Create(int, int) { unreachable("DDImage::Create"); }
+bool DDImage::PolyFill3D(const Point[], int, const Rect*, const Color&, int, int, int, bool) { return false; }
+void DDImage::DrawLineAA(double, double, double, double, const Color&, int) { unreachable("DrawLineAA"); }
+void DDImage::BltF(Image*, float, float, const Rect&, const Rect&, const Color&, int) { unreachable("BltF"); }
+void DDImage::BltRotated(Image*, float, float, const Rect&, const Rect&, const Color&, int, double, float, float) {
+  unreachable("BltRotated");
+}
+void DDImage::BltMatrix(Image*, float, float, const SexyMatrix3&, const Rect&, const Color&, int, const Rect&, bool) {
+  unreachable("BltMatrix");
+}
+void DDImage::BltTrianglesTex(Image*, const TriVertex[][3], int, const Rect&, const Color&, int, float, float, bool) {
+  unreachable("BltTrianglesTex");
+}
+bool DDImage::Palletize() { return false; }
+void DDImage::PurgeBits() {}
+void DDImage::DeleteNativeData() { MemoryImage::DeleteNativeData(); }
+void DDImage::DeleteExtraBuffers() {}
+#else
+void MemoryImage::DeleteSWBuffers() {}
+void MemoryImage::Delete3DBuffers() {}
+void MemoryImage::DeleteExtraBuffers() {}
+void MemoryImage::Clear() { unreachable("MemoryImage::Clear"); }
+void MemoryImage::ClearRect(const Rect&) { unreachable("MemoryImage::ClearRect"); }
+void MemoryImage::BltF(Image*, float, float, const Rect&, const Rect&, const Color&, int) { unreachable("BltF"); }
+void MemoryImage::BltRotated(Image*, float, float, const Rect&, const Rect&, const Color&, int, double, int, int) {
+  unreachable("BltRotated");
+}
+bool MemoryImage::Palletize() { return false; }
+
+DDImage::~DDImage() { delete mSurface; }
+void DDImage::SetVideoMemory(bool) {}
+void DDImage::RehupFirstPixelTrans() {}
+void DDImage::SetSurface(LPDIRECTDRAWSURFACE) { unreachable("SetSurface"); }
+void DDImage::Create(int, int) { unreachable("DDImage::Create"); }
+bool DDImage::PolyFill3D(const Point[], int, const Rect*, const Color&, int, int, int) { return false; }
+void DDImage::BltF(Image*, float, float, const Rect&, const Rect&, const Color&, int) { unreachable("BltF"); }
+void DDImage::BltRotated(Image*, float, float, const Rect&, const Rect&, const Color&, int, double, int, int) {
+  unreachable("BltRotated");
+}
+bool DDImage::Palletize() { return false; }
+void DDImage::DeleteExtraBuffers() {}
+#endif
+
+// A DDImage's surface. A display target gets one at creation, over a buffer of the display's
+// format. An image with alpha gets one the first time something asks, over its own 32-bit bits:
+// 1.3 would build a surface from the bits instead, and the pixels come out the same.
+LPDIRECTDRAWSURFACE DDImage::GetSurface() {
+  if (mSurface == NULL) {
+    mSurface = new GoldenSurface();
+    mSurface->desc.lpSurface = MemoryImage::GetBits();
+    mSurface->desc.lPitch = mWidth * 4;
+    mSurface->desc.ddpfPixelFormat = {32, 0xff0000, 0xff00, 0xff};
+  }
+  return mSurface;
+}
+
+bool DDImage::LockSurface() {
+  if (mLockCount++ == 0) GetSurface()->Lock(NULL, &mLockedSurfaceDesc, DDLOCK_SURFACEMEMORYPTR | DDLOCK_WAIT, NULL);
+  return true;
+}
+
+bool DDImage::UnlockSurface() {
+  if (--mLockCount == 0) mSurface->Unlock(NULL);
+  return true;
+}
+
+// These two keep the surface and the bits: here the surface is the bits, not a copy of them.
+void DDImage::BitsChanged() { MemoryImage::BitsChanged(); }
+void DDImage::DeleteAllNonSurfaceData() { MemoryImage::DeleteNativeData(); }
+
+ulong* DDImage::GetBits() { return MemoryImage::GetBits(); }
+
+// ---- displays -----------------------------------------------------------------------------------
+
+struct Display {
+  DDInterface dd;
+  int red_add[64], green_add[128], blue_add[64];
+  int red_add32[511], green_add32[511], blue_add32[511];
+};
+
+static void set_channel(int max, int* table, int bits, int shift, ulong mask, int& out_bits, int& out_shift,
+                        ulong& out_mask, int*& out_table) {
+  for (int i = 0; i < max * 2 + 1; i++) table[i] = i < max ? i : max;
+  out_bits = bits;
+  out_shift = shift;
+  out_mask = mask;
+  out_table = table;
+}
+
+static void display_init(Display& d, int kind, SexyApp* app) {
+  d.dd.mApp = app;
+  if (kind == GOLDEN_SCREEN16) {
+    d.dd.mRGBBits = 16;
+    set_channel(31, d.red_add, 5, 11, 0xf800, d.dd.mRedBits, d.dd.mRedShift, d.dd.mRedMask, d.dd.mRedAddTable);
+    set_channel(63, d.green_add, 6, 5, 0x7e0, d.dd.mGreenBits, d.dd.mGreenShift, d.dd.mGreenMask, d.dd.mGreenAddTable);
+    set_channel(31, d.blue_add, 5, 0, 0x1f, d.dd.mBlueBits, d.dd.mBlueShift, d.dd.mBlueMask, d.dd.mBlueAddTable);
+  } else {
+    d.dd.mRGBBits = 32;
+    set_channel(255, d.red_add32, 8, 16, 0xff0000, d.dd.mRedBits, d.dd.mRedShift, d.dd.mRedMask, d.dd.mRedAddTable);
+    set_channel(255, d.green_add32, 8, 8, 0xff00, d.dd.mGreenBits, d.dd.mGreenShift, d.dd.mGreenMask,
+                d.dd.mGreenAddTable);
+    set_channel(255, d.blue_add32, 8, 0, 0xff, d.dd.mBlueBits, d.dd.mBlueShift, d.dd.mBlueMask, d.dd.mBlueAddTable);
+  }
+}
+
+// ---- the cases ----------------------------------------------------------------------------------
+
+static MemoryImage* make_source(SexyApp* app, int src) {
+  int w = golden_src_size[src][0], h = golden_src_size[src][1];
+  MemoryImage* img = new MemoryImage(app);
+  img->Create(w, h);
+  if (src == GOLDEN_SRC_PAL) {
+    img->mColorTable = new ulong[256];
+    img->mColorIndices = new uchar[w * h];
+    for (int i = 0; i < 256; i++) img->mColorTable[i] = golden_palette((uint32_t)i);
+    for (int y = 0; y < h; y++)
+      for (int x = 0; x < w; x++) img->mColorIndices[y * w + x] = (uchar)golden_src_pixel(src, x, y);
+  } else {
+    ulong* bits = img->GetBits();
+    for (int y = 0; y < h; y++)
+      for (int x = 0; x < w; x++) bits[y * w + x] = golden_src_pixel(src, x, y);
+  }
+  if (src == GOLDEN_SRC_STRIP) img->mNumCols = 3;
+  img->BitsChanged();
+  img->CommitBits();
+  return img;
+}
+
+static Rect src_rect(MemoryImage* img, const int32_t* r) {
+  return r[2] ? Rect(r[0], r[1], r[2], r[3]) : Rect(0, 0, img->mWidth, img->mHeight);
+}
+
+static void draw_scene(Graphics& g, const GoldenScene& scene, MemoryImage** sources) {
+  for (const GoldenOp* op = scene.ops; op->op != GOLDEN_END; op++) {
+    const int32_t* a = op->a;
+    switch (op->op) {
+      case GOLDEN_TRANSLATE: g.Translate(a[0], a[1]); break;
+      case GOLDEN_CLIP: g.ClipRect(a[0], a[1], a[2], a[3]); break;
+      case GOLDEN_FAST: g.SetFastStretch(a[0] != 0); break;
+      case GOLDEN_FILL: g.FillRect(a[0], a[1], a[2], a[3]); break;
+      case GOLDEN_RECT: g.DrawRect(a[0], a[1], a[2], a[3]); break;
+      case GOLDEN_LINE: g.DrawLine(a[0], a[1], a[2], a[3]); break;
+      case GOLDEN_POLY: {
+        Point pts[16];
+        for (int i = 0; i < a[0]; i++) pts[i] = Point(golden_points[a[2] + i][0], golden_points[a[2] + i][1]);
+        g.PolyFill(pts, a[0], a[1] != 0);
+        break;
+      }
+      case GOLDEN_BLIT:
+        if (a[5]) g.DrawImage(sources[a[0]], a[1], a[2], src_rect(sources[a[0]], a + 3));
+        else g.DrawImage(sources[a[0]], a[1], a[2]);
+        break;
+      case GOLDEN_MIRROR: g.DrawImageMirror(sources[a[0]], a[1], a[2], src_rect(sources[a[0]], a + 3), true); break;
+      case GOLDEN_CEL: g.DrawImageCel(sources[a[0]], a[1], a[2], a[3]); break;
+      case GOLDEN_STRETCH:
+      case GOLDEN_STRETCH_MIR: {
+        Rect dst(a[1], a[2], a[3], a[4]);
+        Rect src = src_rect(sources[a[0]], a + 5);
+        if (op->op == GOLDEN_STRETCH) g.DrawImage(sources[a[0]], dst, src);
+        else g.DrawImageMirror(sources[a[0]], dst, src, true);
+        break;
+      }
+      case GOLDEN_BOX: {
+        MemoryImage* img = sources[a[0]];
+        g.DrawImageBox(Rect(0, 0, img->mWidth, img->mHeight), Rect(a[1], a[2], a[3], a[4]), img);
+        break;
+      }
+    }
+  }
+}
+
+static void put32(FILE* f, uint32_t v) {
+  uint8_t b[4] = {(uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24)};
+  fwrite(b, 1, 4, f);
+}
+
+int main(int argc, char** argv) {
+  if (argc != 2) {
+    std::fprintf(stderr, "usage: host <output file>\n");
+    return 2;
+  }
+  FILE* out = std::fopen(argv[1], "wb");
+  if (!out) {
+    std::perror(argv[1]);
+    return 1;
+  }
+  SexyApp app;
+  gSexyAppBase = &app;
+  put32(out, GOLDEN_MAGIC);
+  put32(out, GOLDEN_VERSION);
+  put32(out, (uint32_t)(GOLDEN_SCENES * GOLDEN_VARIANTS * GOLDEN_KINDS));
+  for (int s = 0; s < GOLDEN_SCENES; s++) {
+    for (int v = 0; v < GOLDEN_VARIANTS; v++) {
+      for (int k = 0; k < GOLDEN_KINDS; k++) {
+        Display disp;
+        display_init(disp, k, &app);
+        app.mDDInterface = &disp.dd;
+
+        DDImage* dst = new DDImage(&disp.dd);
+        dst->mWidth = GOLDEN_W;
+        dst->mHeight = GOLDEN_H;
+        // Rows past the bottom catch what a version's mis-stepped line writes beyond the
+        // surface (version 0x000610's steep additive 32-bit line steps two rows at a time).
+        static uint32_t buf32[GOLDEN_W * GOLDEN_H * 4];
+        static uint16_t buf16[GOLDEN_W * GOLDEN_H * 4];
+        if (k == GOLDEN_IMAGE32) {
+          ulong* bits = dst->GetBits();
+          for (int y = 0; y < GOLDEN_H; y++)
+            for (int x = 0; x < GOLDEN_W; x++) bits[y * GOLDEN_W + x] = golden_dst_pixel(k, x, y);
+          dst->mHasAlpha = true;
+          dst->mHasTrans = true;
+          dst->mForcedMode = true;
+        } else {
+          dst->mSurface = new GoldenSurface();
+          DDSURFACEDESC& desc = dst->mSurface->desc;
+          for (int y = 0; y < GOLDEN_H; y++) {
+            for (int x = 0; x < GOLDEN_W; x++) {
+              if (k == GOLDEN_SCREEN16) buf16[y * GOLDEN_W + x] = (uint16_t)golden_dst_pixel(k, x, y);
+              else buf32[y * GOLDEN_W + x] = golden_dst_pixel(k, x, y);
+            }
+          }
+          if (k == GOLDEN_SCREEN16) {
+            desc.lpSurface = buf16;
+            desc.lPitch = GOLDEN_W * 2;
+            desc.ddpfPixelFormat = {16, 0xf800, 0x7e0, 0x1f};
+          } else {
+            desc.lpSurface = buf32;
+            desc.lPitch = GOLDEN_W * 4;
+            desc.ddpfPixelFormat = {32, 0xff0000, 0xff00, 0xff};
+          }
+        }
+
+        MemoryImage* sources[GOLDEN_SOURCES];
+        for (int i = 0; i < GOLDEN_SOURCES; i++) sources[i] = make_source(&app, i);
+
+        {
+          Graphics g(dst);
+          const GoldenVariant& var = golden_variants[v];
+          g.SetColor(Color((int)(var.color >> 16 & 0xff), (int)(var.color >> 8 & 0xff), (int)(var.color & 0xff),
+                           (int)(var.color >> 24)));
+          g.SetDrawMode(var.additive ? Graphics::DRAWMODE_ADDITIVE : Graphics::DRAWMODE_NORMAL);
+          g.SetColorizeImages(var.colorize != 0);
+          draw_scene(g, golden_scenes[s], sources);
+        }
+
+        put32(out, (uint32_t)s);
+        put32(out, (uint32_t)v);
+        put32(out, (uint32_t)k);
+        for (int y = 0; y < GOLDEN_H; y++) {
+          for (int x = 0; x < GOLDEN_W; x++) {
+            int i = y * GOLDEN_W + x;
+            if (k == GOLDEN_IMAGE32) put32(out, dst->mBits[i]);
+            else if (k == GOLDEN_SCREEN16) put32(out, buf16[i]);
+            else put32(out, buf32[i]);
+          }
+        }
+        for (int i = 0; i < GOLDEN_SOURCES; i++) delete sources[i];
+        delete dst;
+      }
+    }
+  }
+  return std::fclose(out) == 0 ? 0 : 1;
+}
