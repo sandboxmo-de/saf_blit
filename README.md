@@ -74,3 +74,10 @@ from its `src/image.c`), moved from the Sandbox's image and graphics-context typ
 structs. The pixel arithmetic is unchanged. The test cases, the golden file and the golden tools
 are the Sandbox's too, cut down to the blit goldens; each file's header comment says which
 Sandbox file and commit it came from.
+
+## License
+
+zlib; see `LICENSE`. The code was extracted from the Sandbox core's blitter, which is under the same
+license. Its pixel arithmetic reproduces PopCap's SexyAppFramework 1.3, which has its own license from
+PopCap; `src/saf_blit.c` says so at its top. `testdata/goldens/saf13_blit.bin` holds what 1.3's own code
+drew for made-up test images; it contains no PopCap art or source text.
