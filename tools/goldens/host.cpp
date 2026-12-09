@@ -1,5 +1,6 @@
-// Draws the cases in test/golden_cases.h with SexyAppFramework 1.3's own drawing code and
-// writes the resulting pixels, for test_saf_blit.c to compare saf_blit against.
+// Draws the cases in test/golden_cases.h and test/golden_xform_cases.h with SexyAppFramework
+// 1.3's own drawing code and writes the resulting pixels, for test_saf_blit.c to compare saf_blit
+// against.
 //
 // Adapted from the Sandbox core's tools/popcap_goldens/host.cpp at commit c3e29f6, keeping only
 // the blit goldens (the Sandbox's copy also draws text and real art).
@@ -7,7 +8,10 @@
 // It compiles against the functions extract.py copies out of the user's SDK, the SDK headers
 // it copies alongside, and the shims in shim/. Build and run it with make_goldens.sh.
 //
-//     host <output file>
+//     host <blit output file> [<xform output file>]
+//
+// The second file holds the rotated, sub-pixel, matrix and triangle cases, which only framework
+// versions with 1.3's software triangle renderer can draw.
 //
 // Displays are faked with plain buffers: a DDImage's surface is memory this program owns, and
 // an image with alpha draws straight onto its bits. Only software paths are reachable; the shims
@@ -28,12 +32,23 @@ SexyAppBase* gSexyAppBase;
 bool gOptimizeSoftwareDrawing = true;
 using namespace Sexy;
 
+#if SAF_VERSION >= 0x013000
+#include "SWTri.h"
+#endif
+
 #include "Color.cpp"
 #include "Image.cpp"
 #include "NativeDisplay.cpp"
 #include "saf_extracted.inc"
 
+#if SAF_VERSION >= 0x013000
+#include "SexyMatrix.cpp"
+// Last: the triangle renderer defines a swap macro that it never takes back.
+#include "SWTri.cpp"
+#endif
+
 #include "golden_cases.h"
+#include "golden_xform_cases.h"
 
 #if SAF_VERSION >= 0x013000
 Image GraphicsState::mStaticImage;
@@ -58,16 +73,6 @@ void MemoryImage::ReInit() {}
 void MemoryImage::Clear() { unreachable("MemoryImage::Clear"); }
 void MemoryImage::ClearRect(const Rect&) { unreachable("MemoryImage::ClearRect"); }
 void MemoryImage::DrawLineAA(double, double, double, double, const Color&, int) { unreachable("DrawLineAA"); }
-void MemoryImage::BltF(Image*, float, float, const Rect&, const Rect&, const Color&, int) { unreachable("BltF"); }
-void MemoryImage::BltRotated(Image*, float, float, const Rect&, const Rect&, const Color&, int, double, float, float) {
-  unreachable("BltRotated");
-}
-void MemoryImage::BltMatrix(Image*, float, float, const SexyMatrix3&, const Rect&, const Color&, int, const Rect&, bool) {
-  unreachable("BltMatrix");
-}
-void MemoryImage::BltTrianglesTex(Image*, const TriVertex[][3], int, const Rect&, const Color&, int, float, float, bool) {
-  unreachable("BltTrianglesTex");
-}
 bool MemoryImage::Palletize() { return false; }
 void MemoryImage::FillScanLinesWithCoverage(Span*, int, const Color&, int, const BYTE*, int, int, int, int) {
   unreachable("FillScanLinesWithCoverage");
@@ -86,16 +91,6 @@ void DDImage::SetSurface(LPDIRECTDRAWSURFACE) { unreachable("SetSurface"); }
 void DDImage::Create(int, int) { unreachable("DDImage::Create"); }
 bool DDImage::PolyFill3D(const Point[], int, const Rect*, const Color&, int, int, int, bool) { return false; }
 void DDImage::DrawLineAA(double, double, double, double, const Color&, int) { unreachable("DrawLineAA"); }
-void DDImage::BltF(Image*, float, float, const Rect&, const Rect&, const Color&, int) { unreachable("BltF"); }
-void DDImage::BltRotated(Image*, float, float, const Rect&, const Rect&, const Color&, int, double, float, float) {
-  unreachable("BltRotated");
-}
-void DDImage::BltMatrix(Image*, float, float, const SexyMatrix3&, const Rect&, const Color&, int, const Rect&, bool) {
-  unreachable("BltMatrix");
-}
-void DDImage::BltTrianglesTex(Image*, const TriVertex[][3], int, const Rect&, const Color&, int, float, float, bool) {
-  unreachable("BltTrianglesTex");
-}
 bool DDImage::Palletize() { return false; }
 void DDImage::PurgeBits() {}
 void DDImage::DeleteNativeData() { MemoryImage::DeleteNativeData(); }
@@ -254,95 +249,141 @@ static void draw_scene(Graphics& g, const GoldenScene& scene, MemoryImage** sour
   }
 }
 
+#if SAF_VERSION >= 0x013000
+static void draw_xform_scene(Graphics& g, const GoldenXScene& scene, MemoryImage** sources) {
+  for (const GoldenXOp* op = scene.ops; op->op != GX_END; op++) {
+    const int32_t* i = op->i;
+    const float* f = op->f;
+    MemoryImage* img = sources[op->src];
+    Rect rect = src_rect(img, i);
+    const Rect* rect_or_null = i[2] ? &rect : NULL;
+    switch (op->op) {
+      case GX_TRANSLATE: g.Translate(i[0], i[1]); break;
+      case GX_CLIP: g.ClipRect(i[0], i[1], i[2], i[3]); break;
+      case GX_ROTATE:
+        if (op->form == GX_ROT_CENTRE) g.DrawImageRotatedF(img, f[0], f[1], op->rot, f[2], f[3], rect_or_null);
+        else if (op->form == GX_ROT_INT) g.DrawImageRotated(img, (int)f[0], (int)f[1], op->rot, rect_or_null);
+        else g.DrawImageRotatedF(img, f[0], f[1], op->rot, rect_or_null);
+        break;
+      case GX_BLIT_F:
+        if (i[2]) g.DrawImageF(img, f[0], f[1], rect);
+        else g.DrawImageF(img, f[0], f[1]);
+        break;
+    }
+  }
+}
+#endif
+
 static void put32(FILE* f, uint32_t v) {
   uint8_t b[4] = {(uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24)};
   fwrite(b, 1, 4, f);
 }
 
-int main(int argc, char** argv) {
-  if (argc != 2) {
-    std::fprintf(stderr, "usage: host <output file>\n");
-    return 2;
+// Draws one case: scene s of the blit set (xform 0) or the xform set (xform 1), variant v, onto
+// a fresh destination of kind k, and writes its header and pixels.
+static void draw_case(FILE* out, SexyApp& app, int xform, int s, int v, int k) {
+  Display disp;
+  display_init(disp, k, &app);
+  app.mDDInterface = &disp.dd;
+
+  DDImage* dst = new DDImage(&disp.dd);
+  dst->mWidth = GOLDEN_W;
+  dst->mHeight = GOLDEN_H;
+  // Rows past the bottom catch what a version's mis-stepped line writes beyond the
+  // surface (version 0x000610's steep additive 32-bit line steps two rows at a time).
+  static uint32_t buf32[GOLDEN_W * GOLDEN_H * 4];
+  static uint16_t buf16[GOLDEN_W * GOLDEN_H * 4];
+  if (k == GOLDEN_IMAGE32) {
+    ulong* bits = dst->GetBits();
+    for (int y = 0; y < GOLDEN_H; y++)
+      for (int x = 0; x < GOLDEN_W; x++) bits[y * GOLDEN_W + x] = golden_dst_pixel(k, x, y);
+    dst->mHasAlpha = true;
+    dst->mHasTrans = true;
+    dst->mForcedMode = true;
+  } else {
+    dst->mSurface = new GoldenSurface();
+    DDSURFACEDESC& desc = dst->mSurface->desc;
+    for (int y = 0; y < GOLDEN_H; y++) {
+      for (int x = 0; x < GOLDEN_W; x++) {
+        if (k == GOLDEN_SCREEN16) buf16[y * GOLDEN_W + x] = (uint16_t)golden_dst_pixel(k, x, y);
+        else buf32[y * GOLDEN_W + x] = golden_dst_pixel(k, x, y);
+      }
+    }
+    if (k == GOLDEN_SCREEN16) {
+      desc.lpSurface = buf16;
+      desc.lPitch = GOLDEN_W * 2;
+      desc.ddpfPixelFormat = {16, 0xf800, 0x7e0, 0x1f};
+    } else {
+      desc.lpSurface = buf32;
+      desc.lPitch = GOLDEN_W * 4;
+      desc.ddpfPixelFormat = {32, 0xff0000, 0xff00, 0xff};
+    }
   }
-  FILE* out = std::fopen(argv[1], "wb");
+
+  MemoryImage* sources[GOLDEN_SOURCES];
+  for (int i = 0; i < GOLDEN_SOURCES; i++) sources[i] = make_source(&app, i);
+
+  {
+    Graphics g(dst);
+    const GoldenVariant& var = golden_variants[v];
+    g.SetColor(Color((int)(var.color >> 16 & 0xff), (int)(var.color >> 8 & 0xff), (int)(var.color & 0xff),
+                     (int)(var.color >> 24)));
+    g.SetDrawMode(var.additive ? Graphics::DRAWMODE_ADDITIVE : Graphics::DRAWMODE_NORMAL);
+    g.SetColorizeImages(var.colorize != 0);
+#if SAF_VERSION >= 0x013000
+    if (xform) draw_xform_scene(g, golden_xform_scenes[s], sources);
+    else
+#endif
+      draw_scene(g, golden_scenes[s], sources);
+  }
+
+  put32(out, (uint32_t)s);
+  put32(out, (uint32_t)v);
+  put32(out, (uint32_t)k);
+  for (int y = 0; y < GOLDEN_H; y++) {
+    for (int x = 0; x < GOLDEN_W; x++) {
+      int i = y * GOLDEN_W + x;
+      if (k == GOLDEN_IMAGE32) put32(out, dst->mBits[i]);
+      else if (k == GOLDEN_SCREEN16) put32(out, buf16[i]);
+      else put32(out, buf32[i]);
+    }
+  }
+  for (int i = 0; i < GOLDEN_SOURCES; i++) delete sources[i];
+  delete dst;
+}
+
+static bool write_set(const char* path, SexyApp& app, int xform) {
+  FILE* out = std::fopen(path, "wb");
   if (!out) {
-    std::perror(argv[1]);
-    return 1;
+    std::perror(path);
+    return false;
+  }
+  int scenes = xform ? GOLDEN_XFORM_SCENES : GOLDEN_SCENES;
+  put32(out, xform ? GOLDEN_XFORM_MAGIC : GOLDEN_MAGIC);
+  put32(out, xform ? GOLDEN_XFORM_VERSION : GOLDEN_VERSION);
+  put32(out, (uint32_t)(scenes * GOLDEN_VARIANTS * GOLDEN_KINDS));
+  for (int s = 0; s < scenes; s++)
+    for (int v = 0; v < GOLDEN_VARIANTS; v++)
+      for (int k = 0; k < GOLDEN_KINDS; k++) draw_case(out, app, xform, s, v, k);
+  return std::fclose(out) == 0;
+}
+
+int main(int argc, char** argv) {
+  if (argc != 2 && argc != 3) {
+    std::fprintf(stderr, "usage: host <blit output file> [<xform output file>]\n");
+    return 2;
   }
   SexyApp app;
   gSexyAppBase = &app;
-  put32(out, GOLDEN_MAGIC);
-  put32(out, GOLDEN_VERSION);
-  put32(out, (uint32_t)(GOLDEN_SCENES * GOLDEN_VARIANTS * GOLDEN_KINDS));
-  for (int s = 0; s < GOLDEN_SCENES; s++) {
-    for (int v = 0; v < GOLDEN_VARIANTS; v++) {
-      for (int k = 0; k < GOLDEN_KINDS; k++) {
-        Display disp;
-        display_init(disp, k, &app);
-        app.mDDInterface = &disp.dd;
-
-        DDImage* dst = new DDImage(&disp.dd);
-        dst->mWidth = GOLDEN_W;
-        dst->mHeight = GOLDEN_H;
-        // Rows past the bottom catch what a version's mis-stepped line writes beyond the
-        // surface (version 0x000610's steep additive 32-bit line steps two rows at a time).
-        static uint32_t buf32[GOLDEN_W * GOLDEN_H * 4];
-        static uint16_t buf16[GOLDEN_W * GOLDEN_H * 4];
-        if (k == GOLDEN_IMAGE32) {
-          ulong* bits = dst->GetBits();
-          for (int y = 0; y < GOLDEN_H; y++)
-            for (int x = 0; x < GOLDEN_W; x++) bits[y * GOLDEN_W + x] = golden_dst_pixel(k, x, y);
-          dst->mHasAlpha = true;
-          dst->mHasTrans = true;
-          dst->mForcedMode = true;
-        } else {
-          dst->mSurface = new GoldenSurface();
-          DDSURFACEDESC& desc = dst->mSurface->desc;
-          for (int y = 0; y < GOLDEN_H; y++) {
-            for (int x = 0; x < GOLDEN_W; x++) {
-              if (k == GOLDEN_SCREEN16) buf16[y * GOLDEN_W + x] = (uint16_t)golden_dst_pixel(k, x, y);
-              else buf32[y * GOLDEN_W + x] = golden_dst_pixel(k, x, y);
-            }
-          }
-          if (k == GOLDEN_SCREEN16) {
-            desc.lpSurface = buf16;
-            desc.lPitch = GOLDEN_W * 2;
-            desc.ddpfPixelFormat = {16, 0xf800, 0x7e0, 0x1f};
-          } else {
-            desc.lpSurface = buf32;
-            desc.lPitch = GOLDEN_W * 4;
-            desc.ddpfPixelFormat = {32, 0xff0000, 0xff00, 0xff};
-          }
-        }
-
-        MemoryImage* sources[GOLDEN_SOURCES];
-        for (int i = 0; i < GOLDEN_SOURCES; i++) sources[i] = make_source(&app, i);
-
-        {
-          Graphics g(dst);
-          const GoldenVariant& var = golden_variants[v];
-          g.SetColor(Color((int)(var.color >> 16 & 0xff), (int)(var.color >> 8 & 0xff), (int)(var.color & 0xff),
-                           (int)(var.color >> 24)));
-          g.SetDrawMode(var.additive ? Graphics::DRAWMODE_ADDITIVE : Graphics::DRAWMODE_NORMAL);
-          g.SetColorizeImages(var.colorize != 0);
-          draw_scene(g, golden_scenes[s], sources);
-        }
-
-        put32(out, (uint32_t)s);
-        put32(out, (uint32_t)v);
-        put32(out, (uint32_t)k);
-        for (int y = 0; y < GOLDEN_H; y++) {
-          for (int x = 0; x < GOLDEN_W; x++) {
-            int i = y * GOLDEN_W + x;
-            if (k == GOLDEN_IMAGE32) put32(out, dst->mBits[i]);
-            else if (k == GOLDEN_SCREEN16) put32(out, buf16[i]);
-            else put32(out, buf32[i]);
-          }
-        }
-        for (int i = 0; i < GOLDEN_SOURCES; i++) delete sources[i];
-        delete dst;
-      }
-    }
+  if (!write_set(argv[1], app, 0)) return 1;
+  if (argc == 3) {
+#if SAF_VERSION >= 0x013000
+    SWTri_AddAllDrawTriFuncs();
+    if (!write_set(argv[2], app, 1)) return 1;
+#else
+    std::fprintf(stderr, "golden host: this framework version has no rotated or triangle draws\n");
+    return 2;
+#endif
   }
-  return std::fclose(out) == 0 ? 0 : 1;
+  return 0;
 }

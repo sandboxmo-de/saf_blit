@@ -9,6 +9,8 @@ namespace Sexy {
 class Image;
 class MemoryImage;
 class Color;
+class SexyMatrix3;
+class TriVertex;
 template <class T> class TRect;
 typedef TRect<int> Rect;
 
@@ -23,6 +25,16 @@ class D3DInterface {
   void FillRect(const Rect&, const Color&, int) { unused(); }
   void DrawLine(double, double, double, double, const Color&, int) { unused(); }
   void Blt(Image*, int, int, const Rect&, const Color&, int) { unused(); }
+  void Blt(Image*, float, float, const Rect&, const Color&, int, bool) { unused(); }
+  void BltClipF(Image*, float, float, const Rect&, const Rect*, const Color&, int) { unused(); }
+  void BltRotated(Image*, float, float, const Rect*, const Color&, int, double, float, float, const Rect&) {
+    unused();
+  }
+  void BltTransformed(Image*, const Rect*, const Color&, int, const Rect&, const SexyMatrix3&, bool, float, float,
+                      bool) {
+    unused();
+  }
+  void DrawTrianglesTex(const TriVertex[][3], int, const Color&, int, Image*, float, float, bool) { unused(); }
   void BltMirror(Image*, int, int, const Rect&, const Color&, int, bool = false) { unused(); }
   void StretchBlt(Image*, const Rect&, const Rect&, const Rect*, const Color&, int, bool, bool = false) {
     unused();

@@ -56,6 +56,17 @@ FUNCTIONS = [
     ("Graphics.cpp", "void Graphics::DrawImageBox(const Rect& theSrc"),
     ("Graphics.cpp", "void Graphics::DrawImageCel(Image* theImageStrip, int theX, int theY, int theCel)"),
     ("Graphics.cpp", "void Graphics::DrawImageCel(Image* theImageStrip, int theX, int theY, int theCelCol, int theCelRow)"),
+    ("Graphics.cpp", "?void Graphics::SetLinearBlend("),
+    ("Graphics.cpp", "?void Graphics::DrawImageF(Image* theImage, float theX, float theY)"),
+    ("Graphics.cpp", "?void Graphics::DrawImageF(Image* theImage, float theX, float theY, const Rect& theSrcRect)"),
+    ("Graphics.cpp", "?void Graphics::DrawImageRotated(Image* theImage, int theX, int theY, double theRot, const Rect *theSrcRect)"),
+    ("Graphics.cpp", "?void Graphics::DrawImageRotatedF(Image* theImage, float theX, float theY, double theRot, const Rect *theSrcRect)"),
+    ("Graphics.cpp", "?void Graphics::DrawImageRotated(Image* theImage, int theX, int theY, double theRot, int theRotCenterX, int theRotCenterY, const Rect *theSrcRect)"),
+    ("Graphics.cpp", "?void Graphics::DrawImageRotatedF(Image* theImage, float theX, float theY, double theRot, float theRotCenterX, float theRotCenterY, const Rect *theSrcRect)"),
+    ("Graphics.cpp", "?void Graphics::DrawImageMatrix(Image* theImage, const SexyMatrix3 &theMatrix, float x, float y)"),
+    ("Graphics.cpp", "?void Graphics::DrawImageMatrix(Image* theImage, const SexyMatrix3 &theMatrix, const Rect &theSrcRect, float x, float y)"),
+    ("Graphics.cpp", "?void Graphics::DrawTriangleTex("),
+    ("Graphics.cpp", "?void Graphics::DrawTrianglesTex("),
     ("MemoryImage.cpp", "?MemoryImage::MemoryImage(SexyAppBase* theApp)"),
     ("MemoryImage.cpp", "?MemoryImage::MemoryImage(SexyApp* theApp)"),
     ("MemoryImage.cpp", "MemoryImage::~MemoryImage()"),
@@ -83,6 +94,13 @@ FUNCTIONS = [
     ("MemoryImage.cpp", "void MemoryImage::SlowStretchBlt("),
     ("MemoryImage.cpp", "void MemoryImage::FastStretchBlt("),
     ("MemoryImage.cpp", "void MemoryImage::StretchBlt("),
+    ("MemoryImage.cpp", "?void MemoryImage::BltF("),
+    ("MemoryImage.cpp", "?bool MemoryImage::BltRotatedClipHelper("),
+    ("MemoryImage.cpp", "?void MemoryImage::BltRotated("),
+    ("MemoryImage.cpp", "?void MemoryImage::BltMatrixHelper("),
+    ("MemoryImage.cpp", "?void MemoryImage::BltMatrix("),
+    ("MemoryImage.cpp", "?void MemoryImage::BltTrianglesTexHelper("),
+    ("MemoryImage.cpp", "?void MemoryImage::BltTrianglesTex("),
     ("DDImage.cpp", "DDImage::DDImage(DDInterface* theDDInterface)"),
     ("DDImage.cpp", "?void DDImage::Init()"),
     ("DDImage.cpp", "?bool DDImage::Check3D(DDImage"),
@@ -103,6 +121,10 @@ FUNCTIONS = [
     ("DDImage.cpp", "void DDImage::BltMirror("),
     ("DDImage.cpp", "void DDImage::StretchBlt("),
     ("DDImage.cpp", "void DDImage::StretchBltMirror("),
+    ("DDImage.cpp", "?void DDImage::BltF("),
+    ("DDImage.cpp", "?void DDImage::BltRotated("),
+    ("DDImage.cpp", "?void DDImage::BltMatrix("),
+    ("DDImage.cpp", "?void DDImage::BltTrianglesTex("),
 ]
 
 # Files taken whole. They need only Common.h and ddraw.h, which the host shims, and the
@@ -110,6 +132,26 @@ FUNCTIONS = [
 HEADERS = ["Rect.h", "Point.h", "Color.h", "Color.cpp", "Image.h", "Image.cpp", "MemoryImage.h",
            "DDImage.h", "Graphics.h", "NativeDisplay.h", "NativeDisplay.cpp", "TriVertex.h"]
 INC_PREFIXES = ("DDI_", "MI_")
+# The rotated blits' shared loop, and the software triangle renderer the matrix and triangle
+# draws use, with the matrix and vector classes they need. Taken whole when the tree has them.
+OPTIONAL_FILES = ["BltRotatedHelper.inc", "SexyMatrix.h", "SexyMatrix.cpp", "SexyVector.h", "SWTri.h"]
+SWTRI_PREFIX = "SWTri"
+
+
+def for_this_host(name, lines):
+    """The triangle renderer's files, made to compile with clang on a 64-bit machine: its 32-bit
+    pixels are spelled unsigned long and its vertex colour long, which are 64 bits here, and
+    one branch holds an MSVC inline assembler no-op."""
+    if not name.startswith(SWTRI_PREFIX):
+        return lines
+    out = []
+    for line in lines:
+        line = re.sub(r"\bunsigned long\b", "unsigned int", line)
+        line = re.sub(r"\blong(\s+mDiffuse)", r"int\1", line)
+        line = line.replace("_asm nop;", ";")
+        out.append(line)
+    return out
+
 
 def strip_for_braces(line, in_block):
     """The line with comments and string or character literals blanked, for brace counting."""
@@ -210,10 +252,13 @@ def main():
         sys.exit(__doc__)
     sdk, build = args
     os.makedirs(build, exist_ok=True)
-    names = HEADERS + sorted(n for n in os.listdir(sdk) if n.startswith(INC_PREFIXES) and n.endswith(".inc"))
+    present = set(os.listdir(sdk))
+    names = HEADERS + sorted(n for n in present if n.startswith(INC_PREFIXES) and n.endswith(".inc"))
+    names += [n for n in OPTIONAL_FILES if n in present]
+    names += sorted(n for n in present if n.startswith(SWTRI_PREFIX) and n.endswith(".cpp"))
     for n in names:
         with open(os.path.join(build, n), "w", encoding="latin-1") as f:
-            f.writelines(read(os.path.join(sdk, n), defines))
+            f.writelines(for_this_host(n, read(os.path.join(sdk, n), defines)))
     cache = {}
     body = ["// Taken from %s by extract.py%s, for the golden host only.\n" %
             (sdk, " with " + " ".join(defines) if defines else "")]

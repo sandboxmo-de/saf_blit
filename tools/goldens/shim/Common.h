@@ -45,7 +45,14 @@ typedef uint32_t saf_blit_golden_u32;
 
 /* MSVC calling conventions some versions spell out */
 #define __fastcall
+#define __int64 long long
 
+/* MSVC 7's math.h makes cosf and sinf inline calls to the double functions on 32-bit x86, where
+ * the C library has no float versions; the rotated blits' clipping goes through them. */
+#define cosf(x) ((float)std::cos((double)(float)(x)))
+#define sinf(x) ((float)std::sin((double)(float)(x)))
+
+#define FALSE 0
 #define DBG_ASSERTE(x) \
   ((x) ? (void)0 : (std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x), std::abort()))
 #define OPTIMIZE_SOFTWARE_DRAWING
