@@ -90,6 +90,7 @@ enum {
 
 #define SAF_BLIT_COLORIZE 0x1u     /* image draws are multiplied by the colour, alpha included */
 #define SAF_BLIT_FAST_STRETCH 0x2u /* 1.3's SetFastStretch; every stretch here is nearest anyway */
+#define SAF_BLIT_LINEAR_BLEND 0x4u /* 1.3's SetLinearBlend: matrix and triangle draws filter */
 
 typedef struct saf_blit_state {
   int32_t tx, ty;     /* translation, added to every coordinate a draw call takes */
@@ -158,7 +159,7 @@ void saf_blit_stretch(const saf_blit_state* st, const saf_blit_dest* dst, const 
 void saf_blit_nine_slice(const saf_blit_state* st, const saf_blit_dest* dst, const saf_blit_source* src,
                          const saf_blit_rect* src_rect, const saf_blit_rect* dst_rect);
 
-/* ---- rotated and sub-pixel draws ---------------------------------------------------------- */
+/* ---- rotated, sub-pixel, matrix and triangle draws ---------------------------------------- */
 
 /* These follow 1.3's floating point setup, so unlike the calls above they use float and double
  * arithmetic and the C library's cos and sin. They give 1.3's pixels when float and double
@@ -170,8 +171,8 @@ void saf_blit_nine_slice(const saf_blit_state* st, const saf_blit_dest* dst, con
  * about (cx, cy), measured from that top-left. A positive angle turns counter-clockwise on the
  * screen. Every pixel is filtered from the four nearest source pixels, and is drawn only where
  * 1.3's bounds put all four inside the source rect, which leaves out the rect's outermost
- * pixels on some sides even at angle 0. 1.3's other overloads pick
- * the centre: DrawImageRotated(x, y, rot, rect) uses (w / 2, h / 2) in whole numbers, and
+ * pixels on some sides even at angle 0. 1.3's other overloads pick the center:
+ * DrawImageRotated(x, y, rot, rect) uses (w / 2, h / 2) in whole numbers, and
  * DrawImageRotatedF(x, y, rot, rect) uses (w / 2.0f, h / 2.0f), w and h being the source
  * rect's (or the image's when there's no rect). A SAF_BLIT_IMAGE32 destination takes
  * MemoryImage::BltRotated's arithmetic, the others DDImage's. */
@@ -181,6 +182,34 @@ void saf_blit_blit_rotated(const saf_blit_state* st, const saf_blit_dest* dst, c
  * In 1.3 this is the rotated draw at angle 0, filtered the same way. */
 void saf_blit_blit_f(const saf_blit_state* st, const saf_blit_dest* dst, const saf_blit_source* src, float x, float y,
                      const saf_blit_rect* src_rect);
+
+/* SexyMatrix3: row-major, m[0][2] and m[1][2] being the translation. */
+typedef struct saf_blit_matrix {
+  float m[3][3];
+} saf_blit_matrix;
+
+/* Graphics::DrawImageMatrix: src_rect, centered on the origin, transformed by m and then moved
+ * by (x, y) plus the translation. 1.3's software triangle code draws it, which has no additive
+ * mode: SAF_BLIT_ADDITIVE draws the same as SAF_BLIT_NORMAL. SAF_BLIT_LINEAR_BLEND filters.
+ * Like DDImage::BltMatrix, a SAF_BLIT_IMAGE32 destination is drawn as a 32-bit display and its
+ * alpha becomes 255 where drawn. The clip rect's last column and last row are never drawn,
+ * as in 1.3. */
+void saf_blit_blit_matrix(const saf_blit_state* st, const saf_blit_dest* dst, const saf_blit_source* src,
+                          const saf_blit_matrix* m, float x, float y, const saf_blit_rect* src_rect);
+
+/* TriVertex: a position, texture coordinates from 0 to 1 across the whole source, and an
+ * ARGB color, 0 meaning none. */
+typedef struct saf_blit_tri_vertex {
+  float x, y, u, v;
+  uint32_t color;
+} saf_blit_tri_vertex;
+
+/* Graphics::DrawTrianglesTex: n triangles textured from src, moved by the translation. When any
+ * vertex of a triangle has a color, the colors are blended across it and multiply the texture
+ * (a vertex with color 0 counts as transparent black). Draw mode, filtering and the
+ * destination kinds are as for saf_blit_blit_matrix. */
+void saf_blit_triangles(const saf_blit_state* st, const saf_blit_dest* dst, const saf_blit_source* src,
+                        const saf_blit_tri_vertex (*tris)[3], uint32_t n);
 
 #ifdef __cplusplus
 }

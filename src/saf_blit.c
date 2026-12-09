@@ -7,16 +7,17 @@
  * Extracted from the Sandbox core's src/graphics.c at commit 5056e67, with the source readers
  * and the cel rect from its src/image.c at the same commit. The arithmetic is unchanged; what
  * changed is the plumbing: plain destination and source structs in place of the Sandbox's
- * images, locks and graphics context. The rotated and sub-pixel draws at the end of the file
- * were written for this library from 1.3's BltRotatedHelper.inc and the DDI_BltRotated*.inc and
- * MI_BltRotated*.inc files that use it.
+ * images, locks and graphics context. The rotated, sub-pixel, matrix and triangle draws at the
+ * end of the file were written for this library from 1.3's BltRotatedHelper.inc with the
+ * DDI_BltRotated*.inc and MI_BltRotated*.inc files that use it, and from SWTri.cpp, its software
+ * triangle renderer, with the SWTri_*.cpp files it includes.
  *
  * The pixel arithmetic is 1.3's software path, worked to give the same numbers (Graphics.cpp
  * for clipping, DDImage.cpp and its DDI_*.inc files for a display surface, MemoryImage.cpp and
  * MI_*.inc for an image with alpha). Expressions are packed the way 1.3 packs them (two
  * channels in one 32-bit word in places) because the carries between channels are part of the
- * result. Pixels are 32-bit unsigned arithmetic, as 1.3's ulong is. The rotated draws set up
- * their stepping in floats and doubles, as 1.3 does.
+ * result. Pixels are 32-bit unsigned arithmetic, as 1.3's ulong is. The rotated, matrix and
+ * triangle draws set up their stepping in floats and doubles, as 1.3 does.
  *
  * Where this differs from 1.3 on purpose is listed in DIFFERENCES.md. */
 #include "saf_blit.h"
@@ -25,8 +26,8 @@
 #include <stddef.h>
 #include <string.h>
 
-/* The rotated draws repeat 1.3's float and double operations one by one, and a fused
- * multiply-add would round differently. GCC ignores this pragma, but doesn't fuse in its
+/* The rotated, matrix and triangle draws repeat 1.3's float and double operations one by one, and
+ * a fused multiply-add would round differently. GCC ignores this pragma, but doesn't fuse in its
  * ISO C modes either, and the CMake build passes -ffp-contract=off as well. */
 #if defined(__clang__) || !defined(__GNUC__)
 #pragma STDC FP_CONTRACT OFF
@@ -1258,7 +1259,7 @@ typedef struct Rot {
   int32_t sw, sh;   /* the source rect's size */
   int32_t base;     /* where row 0 of the source rect starts, as an offset into the image */
   int kind, mode, white;
-  uint32_t ca, cr, cg, cb; /* the colour, as each blitter prepares it */
+  uint32_t ca, cr, cg, cb; /* the color, as each blitter prepares it */
 } Rot;
 
 /* The source pixel at offset i into the image, read as 1.3 reads it: rows the image's width
@@ -1279,7 +1280,7 @@ static void rot_pixel(const Rot* r, uint8_t* q, uint32_t s1, uint32_t s2, uint32
     uint32_t* p = (uint32_t*)(void*)q;
     uint32_t dest = *p;
     if (r->mode == SAF_BLIT_ADDITIVE) {
-      /* MI_BltRotated_Additive.inc; colorized, the weights aren't scaled by the colour's alpha */
+      /* MI_BltRotated_Additive.inc; colorized, the weights aren't scaled by the color's alpha */
       if (A1 + A2 + A3 + A4 == 0) return;
       uint32_t sr = (s1 & 0xff0000u) * A1 + (s2 & 0xff0000u) * A2 + (s3 & 0xff0000u) * A3 + (s4 & 0xff0000u) * A4;
       uint32_t sg = (s1 & 0x00ff00u) * A1 + (s2 & 0x00ff00u) * A2 + (s3 & 0x00ff00u) * A3 + (s4 & 0x00ff00u) * A4;
@@ -1356,7 +1357,7 @@ static void rot_pixel(const Rot* r, uint8_t* q, uint32_t s1, uint32_t s2, uint32
   }
   uint32_t out;
   if (r->mode == SAF_BLIT_ADDITIVE) {
-    /* always colorized, by the colour times its alpha; every pixel is written */
+    /* always colorized, by the color times its alpha; every pixel is written */
     uint32_t sr = (s1 & 0xff0000u) * A1 + (s2 & 0xff0000u) * A2 + (s3 & 0xff0000u) * A3 + (s4 & 0xff0000u) * A4;
     uint32_t sg = (s1 & 0x00ff00u) * A1 + (s2 & 0x00ff00u) * A2 + (s3 & 0x00ff00u) * A3 + (s4 & 0x00ff00u) * A4;
     uint32_t sb = (s1 & 0x0000ffu) * A1 + (s2 & 0x0000ffu) * A2 + (s3 & 0x0000ffu) * A3 + (s4 & 0x0000ffu) * A4;
@@ -1371,7 +1372,8 @@ static void rot_pixel(const Rot* r, uint8_t* q, uint32_t s1, uint32_t s2, uint32
                      0xff00ff00u;
     uint32_t src_b2 =
         ((s1 & 0xff00u) * A1 + (s2 & 0xff00u) * A2 + (s3 & 0xff00u) * A3 + (s4 & 0xff00u) * A4) & 0xff0000u;
-    out = ((((dest & 0xff00ffu) * oma + src_b) >> 8) & 0xff00ffu) | ((((dest & 0x00ff00u) * oma + src_b2) >> 8) & 0x00ff00u);
+    out = ((((dest & 0xff00ffu) * oma + src_b) >> 8) & 0xff00ffu) |
+          ((((dest & 0x00ff00u) * oma + src_b2) >> 8) & 0x00ff00u);
   } else if (r->white) {
     /* WRITE_PIXEL_OPTIMIZED_565 */
     uint32_t d = (dest | dest << 16) & 0x07e0f81fu;
@@ -1518,4 +1520,490 @@ void saf_blit_blit_f(const saf_blit_state* st, const saf_blit_dest* dst, const s
                      const saf_blit_rect* src_rect) {
   /* DDImage::BltF and MemoryImage::BltF are BltRotated at angle 0 about (0, 0) */
   saf_blit_blit_rotated(st, dst, src, x, y, 0.0, 0.0f, 0.0f, src_rect);
+}
+
+/* ---- matrix and triangle blits ------------------------------------------------------------- */
+
+/* 1.3 draws these with SWTri.cpp, its software triangle renderer. Its entry points never look at
+ * the draw mode, so additive draws come out the same as normal ones. */
+
+/* SWHelper::XYZStruct: a vertex before clipping. 1.3's mDiffuse is a 32-bit long. */
+typedef struct Xyz {
+  float x, y, u, v;
+  int32_t diffuse;
+} Xyz;
+
+/* SWHelper::SWVertex: a vertex in 16.16, color channels too. */
+typedef struct SwVertex {
+  int32_t x, y, a, r, g, b, u, v;
+} SwVertex;
+
+/* lClip, rClip, tClip and bClip: the point where the segment from off to on crosses x = edge
+ * (y = edge when vertical), with every field interpolated by how far along that point is. */
+static void tri_cut(Xyz* dst, const Xyz* on, const Xyz* off, float edge, int vertical) {
+  float delta = vertical ? (edge - off->y) / (on->y - off->y) : (edge - off->x) / (on->x - off->x);
+  dst->x = off->x + (on->x - off->x) * delta;
+  dst->y = off->y + (on->y - off->y) * delta;
+  dst->u = off->u + (on->u - off->u) * delta;
+  dst->v = off->v + (on->v - off->v) * delta;
+  uint32_t c = 0;
+  for (int sh = 24; sh >= 0; sh -= 8) {
+    int32_t o = (int32_t)(((uint32_t)off->diffuse >> sh) & 0xff), n = (int32_t)(((uint32_t)on->diffuse >> sh) & 0xff);
+    c |= (uint32_t)to_int((float)o + (float)(n - o) * delta) << sh;
+  }
+  dst->diffuse = (int32_t)c;
+}
+
+/* The pool 1.3's clipper takes cut points from; it holds 64 and starts over for each triangle. */
+typedef struct TriPool {
+  Xyz v[64];
+  uint32_t used;
+} TriPool;
+
+/* leClip, reClip, teClip and beClip: the polygon src (a list ending in NULL) cut against one
+ * edge into dst. side: 0 left, 1 right, 2 top, 3 bottom. Returns the number of points. */
+static uint32_t tri_clip_edge(TriPool* pool, Xyz** src, Xyz** dst, float edge, int side) {
+  Xyz** start = dst;
+  for (Xyz** p = src; *p; ++p) {
+    Xyz* cur = *p;
+    Xyz* nex = p[1] ? p[1] : *src;
+    float cv = side < 2 ? cur->x : cur->y, nv = side < 2 ? nex->x : nex->y;
+    int out_c = (side & 1) ? cv > edge : cv < edge;
+    int out_n = (side & 1) ? nv > edge : nv < edge;
+    int vertical = side >= 2;
+    if (!out_c && !out_n) {
+      *dst++ = cur;
+    } else if (out_c && !out_n) {
+      if (pool->used >= 64) break;
+      Xyz* t = &pool->v[pool->used++];
+      tri_cut(t, nex, cur, edge, vertical);
+      *dst++ = t;
+    } else if (!out_c && out_n) {
+      *dst++ = cur;
+      if (pool->used >= 64) break;
+      Xyz* t = &pool->v[pool->used++];
+      tri_cut(t, cur, nex, edge, vertical);
+      *dst++ = t;
+    }
+  }
+  *dst = NULL;
+  return (uint32_t)(dst - start);
+}
+
+/* clipShape: the triangle a, b, c cut to the clip rect's edges, left, right, top, bottom. */
+static uint32_t tri_clip(TriPool* pool, Xyz* a, Xyz* b, Xyz* c, Xyz** out, float l, float r, float t, float bt) {
+  Xyz* buf[64];
+  Xyz* ptr[4];
+  pool->used = 0;
+  ptr[0] = a, ptr[1] = b, ptr[2] = c, ptr[3] = NULL;
+  if (tri_clip_edge(pool, ptr, buf, l, 0) < 3) return 0;
+  if (tri_clip_edge(pool, buf, out, r, 1) < 3) return 0;
+  if (tri_clip_edge(pool, out, buf, t, 2) < 3) return 0;
+  return tri_clip_edge(pool, buf, out, bt, 3);
+}
+
+/* What one call into the renderer needs: the variant flags SWDrawTriangle picks a function by,
+ * the texture, the color and the destination. */
+typedef struct Tri {
+  const saf_blit_source* tex;
+  uint32_t tex_pitch, tex_end; /* the texture's width, and width times height */
+  int talpha, mod, glob, blend;
+  uint32_t ga, gr, gg, gb; /* SWDiffuse: the color's channels */
+  int is16;
+  const Dst* d;
+  int32_t dw, dh;
+} Tri;
+
+/* 64-bit arithmetic that wraps, as MSVC's __int64 does. */
+static int64_t wmul64(int64_t a, int64_t b) { return (int64_t)((uint64_t)a * (uint64_t)b); }
+static int64_t asr64(int64_t a, int n) { return a < 0 ? (int64_t)~(~(uint64_t)a >> n) : (int64_t)((uint64_t)a >> n); }
+static int32_t lo32(int64_t a) { return (int32_t)(uint32_t)(uint64_t)a; }
+
+/* SWTri.cpp's FixedFloor, which takes 0 down to -1. */
+static int32_t fixed_floor(int32_t x) {
+  if (x > 0) return (int32_t)((uint32_t)x & 0xffff0000u);
+  return (int32_t)(((uint32_t)x & 0xffff0000u) - 0x10000u);
+}
+
+static uint32_t tex_at(const Tri* t, uint32_t pos) {
+  if (pos >= t->tex_end) return 0;
+  return src_pixel(t->tex, (int32_t)(pos % t->tex_pitch), (int32_t)(pos / t->tex_pitch));
+}
+
+/* SWTri_GetTexel.cpp, SWTri_TexelARGB.cpp and SWTri_Pixel888.cpp or SWTri_Pixel565.cpp: one
+ * textured pixel at column x, row y of the destination. */
+static void tri_pixel(const Tri* t, int32_t x, int32_t y, uint32_t u, uint32_t v, uint32_t a, uint32_t r, uint32_t g,
+                      uint32_t b) {
+  uint32_t tex;
+  if (!t->blend) {
+    tex = tex_at(t, (v >> 16) * t->tex_pitch + (u >> 16));
+  } else {
+    int32_t umid = (int32_t)(u - 0x8000u), vmid = (int32_t)(v - 0x8000u);
+    int32_t uf0 = fixed_floor(umid), vf0 = fixed_floor(vmid);
+    uint32_t pos = (uint32_t)wadd(wmul(asr(vf0, 16), (int32_t)t->tex_pitch), asr(uf0, 16));
+    uint32_t t00 = tex_at(t, pos), t10 = tex_at(t, pos + 1);
+    uint32_t t01 = tex_at(t, pos + t->tex_pitch), t11 = tex_at(t, pos + t->tex_pitch + 1);
+    uint32_t uf = ((uint32_t)wsub(umid, uf0) & 0xfffeu) + 1, vf = ((uint32_t)wsub(vmid, vf0) & 0xfffeu) + 1;
+    uint32_t a00 = ((t00 >> 24) * (((0x10000u - uf) * (0x10000u - vf)) >> 16)) >> 16;
+    uint32_t a10 = ((t10 >> 24) * ((uf * (0x10000u - vf)) >> 16)) >> 16;
+    uint32_t a01 = ((t01 >> 24) * (((0x10000u - uf) * vf) >> 16)) >> 16;
+    uint32_t a11 = ((t11 >> 24) * ((uf * vf) >> 16)) >> 16;
+    uint32_t tr = (((t00 & 0xff0000u) * a00 + (t10 & 0xff0000u) * a10 + (t01 & 0xff0000u) * a01 +
+                    (t11 & 0xff0000u) * a11) >> 8) & 0xff0000u;
+    uint32_t tg = (((t00 & 0x00ff00u) * a00 + (t10 & 0x00ff00u) * a10 + (t01 & 0x00ff00u) * a01 +
+                    (t11 & 0x00ff00u) * a11) >> 8) & 0x00ff00u;
+    uint32_t tb = (((t00 & 0x0000ffu) * a00 + (t10 & 0x0000ffu) * a10 + (t01 & 0x0000ffu) * a01 +
+                    (t11 & 0x0000ffu) * a11) >> 8) & 0x0000ffu;
+    tex = ((a00 + a10 + a01 + a11) << 24) | tr | tg | tb;
+  }
+  uint32_t alpha = t->talpha ? tex >> 24 : 0xffu;
+  if (alpha <= 0x08) return;
+
+  /* SWTri_TexelARGB.cpp */
+  int32_t premult = 0;
+  if (t->mod && t->glob) {
+    premult = (int32_t)((t->ga * a) >> 24);
+    alpha = (alpha * (uint32_t)premult) >> 8;
+    tex = ((((tex & 0xff0000u) * ((t->gr * r) >> 24)) >> 8) & 0xff0000u) |
+          ((((tex & 0x00ff00u) * ((t->gg * g) >> 24)) >> 8) & 0x00ff00u) |
+          ((((tex & 0x0000ffu) * ((t->gb * b) >> 24)) >> 8) & 0x0000ffu);
+  } else if (t->glob) {
+    premult = (int32_t)t->ga;
+    alpha = (alpha * (uint32_t)premult) >> 8;
+    tex = ((((tex & 0xff0000u) * t->gr) >> 8) & 0xff0000u) | ((((tex & 0x00ff00u) * t->gg) >> 8) & 0x00ff00u) |
+          ((((tex & 0x0000ffu) * t->gb) >> 8) & 0x0000ffu);
+  } else if (t->mod) {
+    premult = (int32_t)(a >> 16);
+    alpha = (alpha * (uint32_t)premult) >> 8;
+    tex = ((((tex & 0xff0000u) * (r >> 16)) >> 8) & 0xff0000u) | ((((tex & 0x00ff00u) * (g >> 16)) >> 8) & 0x00ff00u) |
+          ((((tex & 0x0000ffu) * (b >> 16)) >> 8) & 0x0000ffu);
+  }
+  /* the filtered texel is already weighted by its alpha; the color's alpha is applied here */
+  if (t->blend && (t->mod || t->glob)) {
+    uint32_t pm = (uint32_t)premult;
+    tex = ((((tex & 0xff0000u) * pm) >> 8) & 0xff0000u) | ((((tex & 0x00ff00u) * pm) >> 8) & 0x00ff00u) |
+          ((((tex & 0x0000ffu) * pm) >> 8) & 0x0000ffu);
+  }
+
+  /* 1.3 never writes outside the clip rect here; the check only keeps saf_blit in bounds */
+  if (x < 0 || y < 0 || x >= t->dw || y >= t->dh) return;
+  int translucent = (t->glob || t->talpha || t->mod) && alpha < 0xf0;
+  if (t->is16) {
+    uint16_t* p = row16(t->d, y) + x;
+    if (!translucent) {
+      *p = (uint16_t)(((tex >> 8) & 0xf800u) | ((tex >> 5) & 0x07e0u) | ((tex >> 3) & 0x001fu));
+      return;
+    }
+    uint32_t trb, tg;
+    if (!t->blend) {
+      trb = (((tex & 0xff00ffu) * alpha) >> 8) & 0xff00ffu;
+      tg = (((tex & 0x00ff00u) * alpha) >> 8) & 0x00ff00u;
+    } else {
+      trb = tex & 0xff00ffu;
+      tg = tex & 0x00ff00u;
+    }
+    trb = ((trb >> 8) & 0xf800u) | ((trb >> 3) & 0x001fu);
+    tg = (tg >> 5) & 0x07e0u;
+    uint32_t dp = *p;
+    uint32_t oma = (0xffu - alpha) >> 3;
+    uint32_t prb = (((dp & 0xf81fu) * oma) >> 5) & 0xf81fu;
+    uint32_t pg = (((dp & 0x07e0u) * oma) >> 5) & 0x07e0u;
+    *p = (uint16_t)((trb | tg) + (prb | pg));
+    return;
+  }
+  uint32_t* p = row32(t->d, y) + x;
+  if (!translucent) {
+    *p = 0xff000000u | tex;
+    return;
+  }
+  uint32_t trb, tg;
+  if (!t->blend) {
+    trb = (((tex & 0xff00ffu) * alpha) >> 8) & 0xff00ffu;
+    tg = (((tex & 0x00ff00u) * alpha) >> 8) & 0x00ff00u;
+  } else {
+    trb = tex & 0xff00ffu;
+    tg = tex & 0x00ff00u;
+  }
+  uint32_t dp = *p;
+  uint32_t oma = 0xffu - alpha;
+  uint32_t prb = (((dp & 0xff00ffu) * oma) >> 8) & 0xff00ffu;
+  uint32_t pg = (((dp & 0x00ff00u) * oma) >> 8) & 0x00ff00u;
+  *p = 0xff000000u | ((trb | tg) + (prb | pg));
+}
+
+/* The edge state SWTri_Loop.cpp steps from one scanline to the next. */
+typedef struct TriEdges {
+  int32_t lx, sx, ldx, sdx;
+  int32_t la, lr, lg, lb, lu, lv;
+  int32_t lda, ldr, ldg, ldb, ldu, ldv;
+  int32_t da, dr, dg, db, du, dv;
+} TriEdges;
+
+/* SWTri_Loop.cpp: one scanline from x0 to x1 (16.16, already rounded up), then a step down. */
+static void tri_span(const Tri* t, TriEdges* e, int32_t row, int32_t x0, int32_t x1) {
+  int64_t sub = (int64_t)wsub(x0, e->lx);
+  uint32_t a = 0, r = 0, g = 0, b = 0;
+  if (t->mod) {
+    a = (uint32_t)wadd(e->la, lo32(asr64(wmul64(e->da, sub), 16)));
+    r = (uint32_t)wadd(e->lr, lo32(asr64(wmul64(e->dr, sub), 16)));
+    g = (uint32_t)wadd(e->lg, lo32(asr64(wmul64(e->dg, sub), 16)));
+    b = (uint32_t)wadd(e->lb, lo32(asr64(wmul64(e->db, sub), 16)));
+  }
+  uint32_t u = (uint32_t)wadd(e->lu, lo32(asr64(wmul64(e->du, sub), 16)));
+  uint32_t v = (uint32_t)wadd(e->lv, lo32(asr64(wmul64(e->dv, sub), 16)));
+  int32_t col = asr(x0, 16);
+  for (int32_t w = asr(wsub(x1, x0), 16); w > 0; w--, col++) {
+    tri_pixel(t, col, row, u, v, a, r, g, b);
+    if (t->mod) {
+      a += (uint32_t)e->da;
+      r += (uint32_t)e->dr;
+      g += (uint32_t)e->dg;
+      b += (uint32_t)e->db;
+    }
+    u += (uint32_t)e->du;
+    v += (uint32_t)e->dv;
+  }
+  e->lx = wadd(e->lx, e->ldx);
+  e->sx = wadd(e->sx, e->sdx);
+  if (t->mod) {
+    e->la = wadd(e->la, e->lda);
+    e->lr = wadd(e->lr, e->ldr);
+    e->lg = wadd(e->lg, e->ldg);
+    e->lb = wadd(e->lb, e->ldb);
+  }
+  e->lu = wadd(e->lu, e->ldu);
+  e->lv = wadd(e->lv, e->ldv);
+}
+
+/* SWTri's (d * oneOver) >> 32, oneOver being 2^48 over a height or width in 16.16: how much d
+ * changes per pixel along it. */
+static int32_t tri_slope(int32_t d, int64_t one_over) { return lo32(asr64(wmul64(d, one_over), 32)); }
+/* SWTri's (d * n) >> 16: a per-pixel step d over a 16.16 distance n. */
+static int32_t tri_part(int32_t d, int64_t n) { return lo32(asr64(wmul64(d, n), 16)); }
+
+/* A scanline step: how far c1 is from where the long edge has c0 at v1's height, over the
+ * width there. 1.3 keeps the difference in 64 bits. */
+static int32_t tri_across(int32_t c1, int32_t c0, int64_t top_h, int32_t ld, int64_t one_over_w) {
+  int64_t diff = (int64_t)c1 - ((int64_t)c0 + asr64(wmul64(top_h, ld), 16));
+  return lo32(asr64(wmul64(diff, one_over_w), 32));
+}
+
+/* The half of a triangle between rows y and y + n: the long edge on one side, the short edge on
+ * the other, whichever is to the left of the other going first. */
+static void tri_half(const Tri* t, TriEdges* e, int32_t* row, int32_t n, int long_left, int short_left) {
+  if (long_left) {
+    while (n-- > 0) {
+      int32_t x0 = (int32_t)((uint32_t)wadd(e->lx, 0xffff) & 0xffff0000u);
+      int32_t x1 = (int32_t)((uint32_t)wadd(e->sx, 0xffff) & 0xffff0000u);
+      tri_span(t, e, (*row)++, x0, x1);
+    }
+  } else if (short_left) {
+    while (n-- > 0) {
+      int32_t x0 = (int32_t)((uint32_t)wadd(e->sx, 0xffff) & 0xffff0000u);
+      int32_t x1 = (int32_t)((uint32_t)wadd(e->lx, 0xffff) & 0xffff0000u);
+      tri_span(t, e, (*row)++, x0, x1);
+    }
+  }
+}
+
+/* SWTri_DrawTriangle.cpp, textured: one triangle of pv[0..2], in 16.16. */
+static void tri_draw(const Tri* t, SwVertex* pv) {
+  const int64_t big_one = (int64_t)1 << 48;
+  SwVertex *v0 = pv, *v1 = pv + 1, *v2 = pv + 2, *tmp;
+  if (v0->y > v1->y) tmp = v0, v0 = v1, v1 = tmp;
+  if (v1->y > v2->y) tmp = v1, v1 = v2, v2 = tmp;
+  if (v0->y > v1->y) tmp = v0, v0 = v1, v1 = tmp;
+
+  if (t->mod && t->glob) {
+    /* in place, so a fan's shared vertices are scaled again for each triangle, as in 1.3 */
+    SwVertex* vs[3];
+    vs[0] = v0, vs[1] = v1, vs[2] = v2;
+    for (int i = 0; i < 3; i++) {
+      vs[i]->a = (int32_t)(((uint32_t)vs[i]->a * t->ga) >> 8);
+      vs[i]->r = (int32_t)(((uint32_t)vs[i]->r * t->gr) >> 8);
+      vs[i]->g = (int32_t)(((uint32_t)vs[i]->g * t->gg) >> 8);
+      vs[i]->b = (int32_t)(((uint32_t)vs[i]->b * t->gb) >> 8);
+    }
+  }
+
+  int32_t y0 = asr(wadd(v0->y, 0xffff), 16);
+  int32_t y2 = asr(wadd(v2->y, 0xffff), 16);
+  if (y0 == y2) return;
+  int32_t y1 = asr(wadd(v1->y, 0xffff), 16);
+
+  TriEdges e;
+  memset(&e, 0, sizeof(e));
+  /* the divisors below are never 0 for a triangle that got this far; the checks only keep a
+   * wrapped coordinate from dividing by 0 */
+  if (wsub(v2->y, v0->y) == 0) return;
+  int64_t one_over_h = big_one / (int64_t)wsub(v2->y, v0->y);
+  e.ldx = tri_slope(wsub(v2->x, v0->x), one_over_h);
+  if (t->mod) {
+    e.lda = tri_slope(wsub(v2->a, v0->a), one_over_h);
+    e.ldr = tri_slope(wsub(v2->r, v0->r), one_over_h);
+    e.ldg = tri_slope(wsub(v2->g, v0->g), one_over_h);
+    e.ldb = tri_slope(wsub(v2->b, v0->b), one_over_h);
+  }
+  e.ldu = tri_slope(wsub(v2->u, v0->u), one_over_h);
+  e.ldv = tri_slope(wsub(v2->v, v0->v), one_over_h);
+
+  int64_t top_h = (int64_t)wsub(v1->y, v0->y);
+  int32_t mid = wadd(v0->x, lo32(asr64(wmul64(top_h, e.ldx), 16)));
+  if (v1->x == mid) return;
+
+  int64_t sub = (int64_t)wsub(wmul(y0, 0x10000), v0->y);
+  e.lx = wadd(v0->x, tri_part(e.ldx, sub));
+  if (t->mod) {
+    e.la = wadd(v0->a, tri_part(e.lda, sub));
+    e.lr = wadd(v0->r, tri_part(e.ldr, sub));
+    e.lg = wadd(v0->g, tri_part(e.ldg, sub));
+    e.lb = wadd(v0->b, tri_part(e.ldb, sub));
+  }
+  e.lu = wadd(v0->u, tri_part(e.ldu, sub));
+  e.lv = wadd(v0->v, tri_part(e.ldv, sub));
+
+  int64_t one_over_w = big_one / (int64_t)wsub(v1->x, mid);
+  if (t->mod) {
+    e.da = tri_across(v1->a, v0->a, top_h, e.lda, one_over_w);
+    e.dr = tri_across(v1->r, v0->r, top_h, e.ldr, one_over_w);
+    e.dg = tri_across(v1->g, v0->g, top_h, e.ldg, one_over_w);
+    e.db = tri_across(v1->b, v0->b, top_h, e.ldb, one_over_w);
+  }
+  e.du = tri_across(v1->u, v0->u, top_h, e.ldu, one_over_w);
+  e.dv = tri_across(v1->v, v0->v, top_h, e.ldv, one_over_w);
+
+  int32_t row = y0;
+  int32_t n = y1 - y0;
+  if (n) {
+    if (top_h == 0) return;
+    int64_t one_over_top = big_one / top_h;
+    e.sdx = tri_slope(wsub(v1->x, v0->x), one_over_top);
+    e.sx = wadd(v0->x, tri_part(e.sdx, sub));
+    tri_half(t, &e, &row, n, mid < v1->x, mid > v1->x);
+  }
+
+  n = y2 - y1;
+  if (!n || wsub(v2->y, v1->y) == 0) return;
+  int64_t one_over_bottom = big_one / (int64_t)wsub(v2->y, v1->y);
+  e.sdx = tri_slope(wsub(v2->x, v1->x), one_over_bottom);
+  sub = (int64_t)wsub(wmul(y1, 0x10000), v1->y);
+  e.sx = wadd(v1->x, tri_part(e.sdx, sub));
+  tri_half(t, &e, &row, n, mid < v1->x, mid > v1->x);
+}
+
+/* SWHelper::SWDrawShape: n vertices as a triangle strip, each triangle clipped to the clip rect
+ * less its last column and row, and the clipped polygon drawn as a fan. */
+static void tri_shape(const Tri* t, Xyz* verts, int n, saf_blit_rect clip, int vertex_color) {
+  float cl = (float)clip.x, ct = (float)clip.y;
+  float cr = (float)(clip.x + clip.w - 1), cb = (float)(clip.y + clip.h - 1);
+  TriPool pool;
+  int odd = 0;
+  for (int k = 0; k + 3 <= n; k++, odd = !odd) {
+    Xyz* clipped[64];
+    uint32_t count = odd ? tri_clip(&pool, &verts[k], &verts[k + 2], &verts[k + 1], clipped, cl, cr, ct, cb)
+                         : tri_clip(&pool, &verts[k], &verts[k + 1], &verts[k + 2], clipped, cl, cr, ct, cb);
+    /* 1.3 would draw from vertices it never set if the clip left one or two points */
+    if (count < 3) continue;
+    SwVertex pv[64];
+    memset(pv, 0, sizeof(pv));
+    for (uint32_t i = 0; i < count; i++) {
+      pv[i].x = to_int(clipped[i]->x * 65536.0f);
+      pv[i].y = to_int(clipped[i]->y * 65536.0f);
+      pv[i].u = to_int(clipped[i]->u * (float)t->tex->w * 65536.0f);
+      pv[i].v = to_int(clipped[i]->v * (float)t->tex->h * 65536.0f);
+      if (vertex_color) {
+        uint32_t c = (uint32_t)clipped[i]->diffuse;
+        pv[i].a = (int32_t)((c >> 8) & 0xff0000u);
+        pv[i].r = (int32_t)(c & 0xff0000u);
+        pv[i].g = (int32_t)((c << 8) & 0xff0000u);
+        pv[i].b = (int32_t)((c << 16) & 0xff0000u);
+      }
+    }
+    tri_draw(t, pv);
+    for (uint32_t extra = 2; extra + 1 < count; extra++) {
+      pv[1] = pv[extra];
+      pv[2] = pv[extra + 1];
+      tri_draw(t, pv);
+    }
+  }
+}
+
+/* Sets up t for a draw from src onto d; returns the clip, empty when there's nothing to do. */
+static saf_blit_rect tri_begin(Tri* t, Dst* d, const saf_blit_state* st, const saf_blit_dest* dst,
+                               const saf_blit_source* src, int vertex_color) {
+  saf_blit_rect none = {0, 0, 0, 0};
+  if (!st || !src_ok(src)) return none;
+  saf_blit_rect clip = dst_begin(st, dst, d);
+  if (empty(clip)) return none;
+  uint32_t color = image_color(st);
+  t->tex = src;
+  t->tex_pitch = (uint32_t)src->w;
+  t->tex_end = (uint32_t)src->w * (uint32_t)src->h;
+  t->blend = (st->flags & SAF_BLIT_LINEAR_BLEND) != 0;
+  t->talpha = (src->flags & (SAF_BLIT_SRC_HAS_ALPHA | SAF_BLIT_SRC_HAS_TRANS)) != 0 || t->blend;
+  t->mod = vertex_color;
+  t->glob = color != 0xffffffffu;
+  t->ga = CA(color), t->gr = CR(color), t->gg = CG(color), t->gb = CB(color);
+  /* DDImage::BltMatrix and BltTrianglesTex lock the surface even for an image with alpha, so
+   * that is drawn as a 32-bit display (SWTri's 0x888) */
+  t->is16 = d->kind == SAF_BLIT_SCREEN16;
+  t->d = d;
+  t->dw = dst->w;
+  t->dh = dst->h;
+  return clip;
+}
+
+void saf_blit_blit_matrix(const saf_blit_state* st, const saf_blit_dest* dst, const saf_blit_source* src,
+                          const saf_blit_matrix* m, float x, float y, const saf_blit_rect* src_rect) {
+  if (!st || !m || !src_ok(src)) return;
+  saf_blit_rect sr = src_rect ? *src_rect : src_whole(src);
+  if (!src_rect_ok(src, &sr)) return;
+  Tri t;
+  Dst d;
+  saf_blit_rect clip = tri_begin(&t, &d, st, dst, src, 0);
+  if (empty(clip)) return;
+  /* Graphics::DrawImageMatrix adds the translation; MemoryImage::BltMatrixHelper does the rest */
+  x = x + (float)st->tx;
+  y = y + (float)st->ty;
+  float w2 = (float)sr.w / 2.0f, h2 = (float)sr.h / 2.0f;
+  float u0 = (float)sr.x / (float)src->w, u1 = (float)(sr.x + sr.w) / (float)src->w;
+  float v0 = (float)sr.y / (float)src->h, v1 = (float)(sr.y + sr.h) / (float)src->h;
+  Xyz verts[4];
+  verts[0].x = -w2, verts[0].y = -h2, verts[0].u = u0, verts[0].v = v0;
+  verts[1].x = w2, verts[1].y = -h2, verts[1].u = u1, verts[1].v = v0;
+  verts[2].x = -w2, verts[2].y = h2, verts[2].u = u0, verts[2].v = v1;
+  verts[3].x = w2, verts[3].y = h2, verts[3].u = u1, verts[3].v = v1;
+  for (int i = 0; i < 4; i++) {
+    /* SexyMatrix3 times SexyVector3(x, y, 1) */
+    float vx = m->m[0][0] * verts[i].x + m->m[0][1] * verts[i].y + m->m[0][2] * 1.0f;
+    float vy = m->m[1][0] * verts[i].x + m->m[1][1] * verts[i].y + m->m[1][2] * 1.0f;
+    verts[i].x = vx + x - 0.5f;
+    verts[i].y = vy + y - 0.5f;
+    verts[i].diffuse = -1;
+  }
+  tri_shape(&t, verts, 4, clip, 0);
+}
+
+void saf_blit_triangles(const saf_blit_state* st, const saf_blit_dest* dst, const saf_blit_source* src,
+                        const saf_blit_tri_vertex (*tris)[3], uint32_t n) {
+  if (!st || !src_ok(src) || !tris) return;
+  for (uint32_t i = 0; i < n; i++) {
+    /* MemoryImage::BltTrianglesTexHelper: each triangle on its own, with vertex colors when any
+     * of its three has one */
+    Xyz verts[3];
+    int vertex_color = 0;
+    for (int j = 0; j < 3; j++) {
+      verts[j].x = tris[i][j].x + (float)st->tx;
+      verts[j].y = tris[i][j].y + (float)st->ty;
+      verts[j].u = tris[i][j].u;
+      verts[j].v = tris[i][j].v;
+      verts[j].diffuse = (int32_t)tris[i][j].color;
+      if (tris[i][j].color != 0) vertex_color = 1;
+    }
+    Tri t;
+    Dst d;
+    saf_blit_rect clip = tri_begin(&t, &d, st, dst, src, vertex_color);
+    if (empty(clip)) return;
+    tri_shape(&t, verts, 3, clip, vertex_color);
+  }
 }

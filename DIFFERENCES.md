@@ -43,23 +43,29 @@ mode they take the nearest path and match.
 
 ## Floating point
 
-**The rotated blits round like SSE2, not like the x87.** `DDImage::BltRotated`,
-`MemoryImage::BltRotated` and `BltRotatedClipHelper` set up their stepping in floats and doubles,
-and `DrawImageF` goes through the same code. saf_blit does the same operations in the same
-order, with every float result rounded to float, every double result to double, and no fused
-multiply-adds. That's what SSE2 and ARM do, and it's how the golden host runs here (arm64,
+**The rotated, matrix and triangle draws round like SSE2, not like the x87.**
+`DDImage::BltRotated`, `MemoryImage::BltRotated` and `BltRotatedClipHelper` set up their stepping
+in floats and doubles, and `DrawImageF` goes through the same code. `BltMatrixHelper` transforms
+the corners in floats, and the triangle renderer (`SWTri.cpp`) clips in floats before it turns
+the points into 16.16. saf_blit does the same operations in the same order, with every float
+result rounded to float, every double result to double, and no fused multiply-adds. That's
+what SSE2 and ARM do, and it's how the golden host runs here (arm64,
 `-ffp-contract=off`), so the golden cases match. 1.3 itself was built by MSVC 7 for the x87,
 which can differ in three ways:
 
 - The x87 keeps intermediate results in its registers at the precision control's setting and
-  rounds a float to 24 bits only when it's stored to memory, which the optimiser decides. With
+  rounds a float to 24 bits only when it's stored to memory, which the optimizer decides. With
   the default 53-bit setting, the double arithmetic comes out the same as here; the float
   arithmetic can come out more precise. The floats are the corner positions in
   `BltRotatedClipHelper`, which set the box of destination pixels visited, and the row offsets
-  `aBaseX` and `aBaseY` in `BltRotatedHelper.inc`. For positions and centres with few
+  `aBaseX` and `aBaseY` in `BltRotatedHelper.inc`. For positions and centers with few
   fractional bits (whole numbers, halves, quarters) these are exact either way. Otherwise the
   box can come out a pixel larger or smaller along an edge, or a sample point can move by one
   step of 1/65536 pixel, which changes a filter weight's low bits and now and then a pixel.
+  The matrix and triangle draws do all their setup in floats: the matrix product, the cut
+  points where a triangle crosses the clip rect, and `u * width * 65536`. With x87 precision
+  these can land a 16.16 step away, which moves an edge pixel or a texel choice when the value
+  sits on a boundary.
 - Direct3D sets the precision control to 24 bits when it starts up, unless the game asks it not
   to, and then the double arithmetic is rounded to float precision as well. A game in software
   mode that never started Direct3D keeps 53 bits.
@@ -87,8 +93,15 @@ has no such switch; a caller that needs it sets those pixels' alpha to 0 first.
 **`PolyFill`'s convex short cut.** In 1.3 `convex` only matters for the Direct3D path. saf_blit
 fills every polygon with the scanline fill, and takes at most 64 points.
 
-**Not covered at all:** matrix and triangle blits (`BltMatrix`, `BltTrianglesTex`), anti-aliased
-lines (`DrawLineAA`), text
+**The triangle renderer's other pixel formats.** `SWTri.cpp` has writers for four destination
+formats. A DDImage destination locks its surface and gets the 32-bit display one (0x888) or the
+565 one, which is what saf_blit has, an image with alpha included: like `DDImage::BltMirror`,
+`DDImage::BltMatrix` and `BltTrianglesTex` don't fall back to MemoryImage's arithmetic, and the
+alpha of the pixels drawn becomes 255. The 0x8888 writer, which blends alpha, is only reached
+with a plain MemoryImage as the destination, and the 555 one with a 555 display; neither is
+reproduced. Its untextured variants can't be reached from `Graphics` and aren't reproduced either.
+
+**Not covered at all:** anti-aliased lines (`DrawLineAA`), text
 (`ImageFont`, `Graphics::WriteString`), and 16-bit or palettized sources. A palettized image can
 be drawn by expanding it through its palette first, with its flags taken from the whole palette,
 which is what the golden PAL source does.
@@ -118,6 +131,9 @@ display surface (`SAF_BLIT_SCREEN32`).
   inside the image, so this doesn't change any pixel 1.3 draws.
 - Positions too large for an int convert to 0x80000000, as MSVC's conversion does, instead of
   being undefined.
+- A matrix or triangle draw never writes outside the destination. 1.3's clipping keeps it
+  inside the clip rect in every case seen, so this is only a guard. A triangle the clip cuts
+  down to one or two points draws nothing; 1.3 would go on to read vertices it never set.
 
 ## Notes on the golden host
 

@@ -17,7 +17,8 @@ endif()
 add_library(saf_blit src/saf_blit.c)
 target_include_directories(saf_blit PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_options(saf_blit PRIVATE ${SAF_BLIT_WARNINGS})
-# The rotated draws need their multiplies and adds rounded one at a time, as 1.3's were;
+# The rotated, matrix and triangle draws need their multiplies and adds rounded one at a time,
+# as 1.3's were;
 # src/saf_blit.c says the same to compilers that read FP_CONTRACT.
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(saf_blit PRIVATE -ffp-contract=off)

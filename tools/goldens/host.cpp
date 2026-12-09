@@ -260,8 +260,9 @@ static void draw_xform_scene(Graphics& g, const GoldenXScene& scene, MemoryImage
     switch (op->op) {
       case GX_TRANSLATE: g.Translate(i[0], i[1]); break;
       case GX_CLIP: g.ClipRect(i[0], i[1], i[2], i[3]); break;
+      case GX_LINEAR: g.SetLinearBlend(i[0] != 0); break;
       case GX_ROTATE:
-        if (op->form == GX_ROT_CENTRE) g.DrawImageRotatedF(img, f[0], f[1], op->rot, f[2], f[3], rect_or_null);
+        if (op->form == GX_ROT_CENTER) g.DrawImageRotatedF(img, f[0], f[1], op->rot, f[2], f[3], rect_or_null);
         else if (op->form == GX_ROT_INT) g.DrawImageRotated(img, (int)f[0], (int)f[1], op->rot, rect_or_null);
         else g.DrawImageRotatedF(img, f[0], f[1], op->rot, rect_or_null);
         break;
@@ -269,6 +270,25 @@ static void draw_xform_scene(Graphics& g, const GoldenXScene& scene, MemoryImage
         if (i[2]) g.DrawImageF(img, f[0], f[1], rect);
         else g.DrawImageF(img, f[0], f[1]);
         break;
+      case GX_MATRIX: {
+        SexyMatrix3 m;
+        m.m00 = f[0], m.m01 = f[1], m.m02 = f[2];
+        m.m10 = f[3], m.m11 = f[4], m.m12 = f[5];
+        m.m20 = 0, m.m21 = 0, m.m22 = 1;
+        if (i[2]) g.DrawImageMatrix(img, m, rect, f[6], f[7]);
+        else g.DrawImageMatrix(img, m, f[6], f[7]);
+        break;
+      }
+      case GX_TRIS: {
+        TriVertex tv[16][3];
+        for (int t = 0; t < i[1]; t++)
+          for (int c = 0; c < 3; c++) {
+            const GoldenTri& gt = golden_tris[i[0] + t][c];
+            tv[t][c] = TriVertex(gt.x, gt.y, gt.u, gt.v, gt.color);
+          }
+        g.DrawTrianglesTex(img, tv, i[1]);
+        break;
+      }
     }
   }
 }

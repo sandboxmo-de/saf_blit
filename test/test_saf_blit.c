@@ -427,6 +427,47 @@ static void test_rotated(void) {
   CHECK(count_not(&sa, 0) == 0);
 }
 
+static void test_matrix_and_triangles(void) {
+  saf_blit_state st;
+  static const uint32_t px[9] = {0xff000001u, 0xff000002u, 0xff000003u, 0xff000004u, 0xff000005u,
+                                 0xff000006u, 0xff000007u, 0xff000008u, 0xff000009u};
+  saf_blit_source s = sprite(3, 3, px);
+  /* The identity centered on (2.5, 2.5) puts the corners at 0.5 and 3.5 once BltMatrixHelper
+   * takes off its half pixel, so pixels 1 to 3 each way sample texel centers: a plain copy. */
+  saf_blit_matrix id = {{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
+  surface(&sa, 6, 6, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_blit_matrix(&st, &sa.d, &s, &id, 2.5f, 2.5f, NULL);
+  CHECK(count_not(&sa, 0) == 9 && at(&sa, 1, 1) == 0xff000001u && at(&sa, 3, 1) == 0xff000003u &&
+        at(&sa, 3, 3) == 0xff000009u);
+  /* additive draws the same, as 1.3's triangle code has no additive mode */
+  surface(&sb, 6, 6, SAF_BLIT_SCREEN32, 0);
+  st.draw_mode = SAF_BLIT_ADDITIVE;
+  saf_blit_blit_matrix(&st, &sb.d, &s, &id, 2.5f, 2.5f, NULL);
+  CHECK(memcmp(sa.px32, sb.px32, 36 * 4) == 0);
+  /* the clip's last column and row are never drawn */
+  surface(&sa, 6, 6, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_rect c = R(0, 0, 3, 3);
+  saf_blit_clip(&st, &c);
+  saf_blit_blit_matrix(&st, &sa.d, &s, &id, 2.5f, 2.5f, NULL);
+  CHECK(count_not(&sa, 0) == 1 && at(&sa, 1, 1) == 0xff000001u);
+  /* the same copy as two triangles */
+  saf_blit_tri_vertex tris[2][3] = {{{0.5f, 0.5f, 0, 0, 0}, {3.5f, 0.5f, 1, 0, 0}, {0.5f, 3.5f, 0, 1, 0}},
+                                    {{3.5f, 0.5f, 1, 0, 0}, {3.5f, 3.5f, 1, 1, 0}, {0.5f, 3.5f, 0, 1, 0}}};
+  surface(&sb, 6, 6, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sb.d);
+  saf_blit_triangles(&st, &sb.d, &s, (const saf_blit_tri_vertex(*)[3])tris, 2);
+  CHECK(count_not(&sb, 0) == 9 && at(&sb, 2, 2) == 0xff000005u);
+  /* bad input draws nothing */
+  surface(&sa, 6, 6, SAF_BLIT_SCREEN32, 0);
+  saf_blit_blit_matrix(&st, &sa.d, &s, NULL, 2.5f, 2.5f, NULL);
+  saf_blit_blit_matrix(&st, &sa.d, NULL, &id, 2.5f, 2.5f, NULL);
+  saf_blit_triangles(&st, &sa.d, &s, NULL, 2);
+  saf_blit_triangles(NULL, &sa.d, &s, (const saf_blit_tri_vertex(*)[3])tris, 2);
+  CHECK(count_not(&sa, 0) == 0);
+}
+
 /* ---- against 1.3 -------------------------------------------------------------------------- */
 
 #define SRC_MAX_PIXELS (24 * 11)
@@ -533,9 +574,13 @@ static void golden_xform_draw(saf_blit_state* st, const saf_blit_dest* d, const 
         saf_blit_clip(st, &c);
         break;
       }
+      case GX_LINEAR:
+        if (i[0]) st->flags |= SAF_BLIT_LINEAR_BLEND;
+        else st->flags &= (uint8_t)~SAF_BLIT_LINEAR_BLEND;
+        break;
       case GX_ROTATE:
-        /* the centre each of Graphics' overloads picks */
-        if (op->form == GX_ROT_CENTRE)
+        /* the center each of Graphics' overloads picks */
+        if (op->form == GX_ROT_CENTER)
           saf_blit_blit_rotated(st, d, src, f[0], f[1], op->rot, f[2], f[3], rp);
         else if (op->form == GX_ROT_INT)
           saf_blit_blit_rotated(st, d, src, (float)(int32_t)f[0], (float)(int32_t)f[1], op->rot, (float)(r.w / 2),
@@ -544,6 +589,25 @@ static void golden_xform_draw(saf_blit_state* st, const saf_blit_dest* d, const 
           saf_blit_blit_rotated(st, d, src, f[0], f[1], op->rot, (float)r.w / 2.0f, (float)r.h / 2.0f, rp);
         break;
       case GX_BLIT_F: saf_blit_blit_f(st, d, src, f[0], f[1], rp); break;
+      case GX_MATRIX: {
+        saf_blit_matrix m = {{{f[0], f[1], f[2]}, {f[3], f[4], f[5]}, {0, 0, 1}}};
+        saf_blit_blit_matrix(st, d, src, &m, f[6], f[7], rp);
+        break;
+      }
+      case GX_TRIS: {
+        saf_blit_tri_vertex tv[16][3];
+        for (int t = 0; t < i[1]; t++)
+          for (int c = 0; c < 3; c++) {
+            const GoldenTri* gt = &golden_tris[i[0] + t][c];
+            tv[t][c].x = gt->x;
+            tv[t][c].y = gt->y;
+            tv[t][c].u = gt->u;
+            tv[t][c].v = gt->v;
+            tv[t][c].color = gt->color;
+          }
+        saf_blit_triangles(st, d, src, (const saf_blit_tri_vertex(*)[3])tv, (uint32_t)i[1]);
+        break;
+      }
       default: break;
     }
   }
@@ -639,6 +703,7 @@ int main(void) {
   test_stretch_and_box();
   test_lines_and_polys();
   test_rotated();
+  test_matrix_and_triangles();
   test_goldens(SAF_BLIT_GOLDENS, 0);
   test_goldens(SAF_BLIT_XFORM_GOLDENS, 1);
   if (failures) printf("%d checks failed\n", failures);

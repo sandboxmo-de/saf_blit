@@ -140,7 +140,7 @@ SWTRI_PREFIX = "SWTri"
 
 def for_this_host(name, lines):
     """The triangle renderer's files, made to compile with clang on a 64-bit machine: its 32-bit
-    pixels are spelled unsigned long and its vertex colour long, which are 64 bits here, and
+    pixels are spelled unsigned long and its vertex color long, which are 64 bits here, and
     one branch holds an MSVC inline assembler no-op."""
     if not name.startswith(SWTRI_PREFIX):
         return lines

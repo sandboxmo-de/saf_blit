@@ -29,10 +29,12 @@ destination kind, in the order `golden_cases.h` lists them.
 
 ## saf13_xform.bin
 
-The pixels 1.3 draws for the cases in `test/golden_xform_cases.h`: rotated blits and blits at
-fractional positions, on the same synthetic sources and destinations. The code that drew it is
-the SDK's `Graphics.cpp`, `MemoryImage.cpp` and `DDImage.cpp` again, with
-`BltRotatedHelper.inc` and its `DDI_BltRotated*.inc` and `MI_BltRotated*.inc` files.
+The pixels 1.3 draws for the cases in `test/golden_xform_cases.h`: rotated blits, blits at
+fractional positions, and matrix and triangle draws, on the same synthetic sources and
+destinations. The code that drew it is the SDK's `Graphics.cpp`, `MemoryImage.cpp` and
+`DDImage.cpp` again, with `BltRotatedHelper.inc` and its `DDI_BltRotated*.inc` and
+`MI_BltRotated*.inc` files, the software triangle renderer (`SWTri.cpp` and its `SWTri_*.cpp`
+files) and `SexyMatrix.cpp`.
 
 Made here on 2026-12-09 with
 
