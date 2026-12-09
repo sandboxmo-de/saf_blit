@@ -1,0 +1,582 @@
+/* Tests for saf_blit. Adapted from the Sandbox core's test/test_graphics.c at commit 5056e67.
+ *
+ * The first part checks pixels worked by hand from 1.3's formulas (DDImage.cpp,
+ * DDI_AlphaBlt.inc, MI_NormalBlt.inc and friends). The second draws every case in
+ * golden_cases.h and compares it with the pixels 1.3's own code drew, which
+ * tools/goldens/make_goldens.sh writes to testdata/goldens/saf13_blit.bin. Cases marked
+ * known_diff are drawn and their differing pixels counted, but they don't fail the test. */
+#include "saf_blit.h"
+#include "golden_cases.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int failures;
+
+#define CHECK(cond)                                                \
+  do {                                                             \
+    if (!(cond)) {                                                 \
+      printf("FAILED: %s:%d: %s\n", __FILE__, __LINE__, #cond);    \
+      failures++;                                                  \
+    }                                                              \
+  } while (0)
+
+/* ---- destinations and sources the tests draw with ----------------------------------------- */
+
+#define MAX_PIXELS 4096
+
+typedef struct Surface {
+  saf_blit_dest d;
+  uint32_t px32[MAX_PIXELS];
+  uint16_t px16[MAX_PIXELS];
+} Surface;
+
+static void surface(Surface* s, int32_t w, int32_t h, int32_t kind, uint32_t fill) {
+  s->d.w = w;
+  s->d.h = h;
+  s->d.kind = kind;
+  if (kind == SAF_BLIT_SCREEN16) {
+    s->d.pixels = s->px16;
+    s->d.pitch = w * 2;
+    for (int32_t i = 0; i < w * h; i++) s->px16[i] = (uint16_t)fill;
+  } else {
+    s->d.pixels = s->px32;
+    s->d.pitch = w * 4;
+    for (int32_t i = 0; i < w * h; i++) s->px32[i] = fill;
+  }
+}
+
+static uint32_t at(const Surface* s, int32_t x, int32_t y) {
+  return s->d.kind == SAF_BLIT_SCREEN16 ? s->px16[y * s->d.w + x] : s->px32[y * s->d.w + x];
+}
+
+static int count_not(const Surface* s, uint32_t v) {
+  int n = 0;
+  for (int32_t y = 0; y < s->d.h; y++)
+    for (int32_t x = 0; x < s->d.w; x++) n += at(s, x, y) != v;
+  return n;
+}
+
+static saf_blit_source sprite(int32_t w, int32_t h, const uint32_t* px) {
+  saf_blit_source s;
+  s.pixels = px;
+  s.pitch = w * 4;
+  s.w = w;
+  s.h = h;
+  s.flags = saf_blit_scan(px, s.pitch, w, h);
+  return s;
+}
+
+static saf_blit_rect R(int32_t x, int32_t y, int32_t w, int32_t h) {
+  saf_blit_rect r;
+  r.x = x;
+  r.y = y;
+  r.w = w;
+  r.h = h;
+  return r;
+}
+
+static Surface sa, sb;
+
+/* ---- worked by hand ----------------------------------------------------------------------- */
+
+static void test_state(void) {
+  saf_blit_state st;
+  surface(&sa, 10, 8, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  CHECK(st.clip.w == 10 && st.clip.h == 8 && st.color == 0xffffffffu && st.flags == 0 && st.tx == 0);
+  saf_blit_translate(&st, 3, 2);
+  saf_blit_rect c = R(0, 0, 100, 100);
+  saf_blit_clip(&st, &c);
+  CHECK(st.clip.x == 3 && st.clip.y == 2 && st.clip.w == 7 && st.clip.h == 6);
+  c = R(-5, -5, 8, 8);
+  saf_blit_translate(&st, -2, -2);
+  saf_blit_set_clip(&st, &sa.d, &c);
+  CHECK(st.clip.x == 0 && st.clip.y == 0 && st.clip.w == 4 && st.clip.h == 3);
+  saf_blit_clear_clip(&st, &sa.d);
+  CHECK(st.clip.w == 10 && st.clip.h == 8);
+  saf_blit_state_init(&st, NULL);
+  CHECK(st.clip.w == 0 && st.clip.h == 0);
+}
+
+static void test_scan_and_cels(void) {
+  static const uint32_t opaque[2] = {0xff000000u, 0xffffffffu};
+  static const uint32_t trans[2] = {0xff000000u, 0x00ffffffu};
+  static const uint32_t both[3] = {0x00000000u, 0x80000000u, 0xff000000u};
+  CHECK(saf_blit_scan(opaque, 8, 2, 1) == 0);
+  CHECK(saf_blit_scan(trans, 8, 2, 1) == SAF_BLIT_SRC_HAS_TRANS);
+  CHECK(saf_blit_scan(both, 12, 3, 1) == (SAF_BLIT_SRC_HAS_TRANS | SAF_BLIT_SRC_HAS_ALPHA));
+  saf_blit_source s = sprite(3, 1, both);
+  s.w = 24;
+  s.h = 8;
+  saf_blit_rect r = saf_blit_cel_rect(&s, 3, 1, 2);
+  CHECK(r.x == 16 && r.y == 0 && r.w == 8 && r.h == 8);
+  r = saf_blit_cel_rect(&s, 3, 1, 3);
+  CHECK(r.w == 0 && r.h == 0);
+  r = saf_blit_cel_rect(&s, 3, 1, -1);
+  CHECK(r.w == 0 && r.h == 0);
+}
+
+static void test_fills(void) {
+  saf_blit_state st;
+  surface(&sa, 8, 8, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_rect all = R(0, 0, 8, 8);
+  /* 1.3 packs an opaque fill as (c * mask) >> 8 on a 32-bit display: 255 becomes 254 */
+  saf_blit_fill_rect(&st, &sa.d, &all);
+  CHECK(at(&sa, 0, 0) == 0x00fefefeu && at(&sa, 7, 7) == 0x00fefefeu);
+  st.color = 0xffc86432u;
+  saf_blit_fill_rect(&st, &sa.d, &all);
+  CHECK(at(&sa, 3, 3) == 0x00c76331u);
+  saf_blit_clear_rect(&st, &sa.d, &all);
+  CHECK(count_not(&sa, 0) == 0);
+  st.color = 0x80ff0000u;
+  saf_blit_fill_rect(&st, &sa.d, &all);
+  CHECK(at(&sa, 1, 1) == 0x007f0000u);
+  surface(&sa, 4, 4, SAF_BLIT_SCREEN32, 0x000000ffu);
+  saf_blit_state_init(&st, &sa.d);
+  st.color = 0x80ff0000u;
+  saf_blit_rect r = R(0, 0, 4, 4);
+  saf_blit_fill_rect(&st, &sa.d, &r);
+  CHECK(at(&sa, 0, 0) == 0x007f007fu);
+  /* additive: the colour times its alpha, added and capped */
+  surface(&sa, 2, 1, SAF_BLIT_SCREEN32, 0x00102030u);
+  saf_blit_state_init(&st, &sa.d);
+  st.color = 0xff404040u;
+  st.draw_mode = SAF_BLIT_ADDITIVE;
+  sa.px32[1] = 0x00f0f0f0u;
+  r = R(0, 0, 2, 1);
+  saf_blit_fill_rect(&st, &sa.d, &r);
+  CHECK(at(&sa, 0, 0) == 0x00506070u && at(&sa, 1, 0) == 0x00ffffffu);
+  /* alpha 0 draws nothing */
+  st.color = 0x00ffffffu;
+  saf_blit_fill_rect(&st, &sa.d, &r);
+  CHECK(at(&sa, 0, 0) == 0x00506070u);
+
+  /* translation and clip */
+  surface(&sa, 8, 8, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_translate(&st, 2, 2);
+  saf_blit_rect c = R(0, 0, 3, 3);
+  saf_blit_clip(&st, &c);
+  r = R(-5, -5, 100, 100);
+  saf_blit_fill_rect(&st, &sa.d, &r);
+  CHECK(count_not(&sa, 0) == 9 && at(&sa, 2, 2) != 0 && at(&sa, 4, 4) != 0 && at(&sa, 5, 5) == 0 &&
+        at(&sa, 1, 1) == 0);
+
+  /* a clip the caller set past the destination is still bounded by it */
+  surface(&sa, 4, 4, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  st.clip = R(-10, -10, 100, 100);
+  r = R(-10, -10, 100, 100);
+  saf_blit_fill_rect(&st, &sa.d, &r);
+  CHECK(count_not(&sa, 0) == 16);
+
+  /* an outline covers w + 1 by h + 1; a 0 by 0 one fills its pixel twice */
+  surface(&sa, 8, 8, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  r = R(1, 1, 3, 2);
+  saf_blit_draw_rect(&st, &sa.d, &r);
+  CHECK(count_not(&sa, 0) == 10 && at(&sa, 4, 3) != 0 && at(&sa, 2, 2) == 0 && at(&sa, 1, 2) != 0 &&
+        at(&sa, 4, 2) != 0);
+  surface(&sa, 2, 2, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  st.color = 0x80ff0000u;
+  r = R(0, 0, 0, 0);
+  saf_blit_draw_rect(&st, &sa.d, &r);
+  CHECK(at(&sa, 0, 0) == 0x00be0000u && count_not(&sa, 0) == 1);
+
+  /* an image with alpha takes MemoryImage's fill, which keeps alpha */
+  surface(&sa, 2, 1, SAF_BLIT_IMAGE32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  st.color = 0x80ff0000u;
+  r = R(0, 0, 2, 1);
+  saf_blit_fill_rect(&st, &sa.d, &r);
+  CHECK(at(&sa, 0, 0) == 0x80fe0000u);
+
+  /* 565 */
+  surface(&sa, 2, 1, SAF_BLIT_SCREEN16, 0);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_fill_rect(&st, &sa.d, &r);
+  CHECK(at(&sa, 0, 0) == 0xffffu);
+
+  /* a kind it doesn't know draws nothing */
+  surface(&sa, 2, 1, SAF_BLIT_SCREEN32, 0);
+  sa.d.kind = 0;
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_fill_rect(&st, &sa.d, &r);
+  CHECK(sa.px32[0] == 0 && sa.px32[1] == 0);
+}
+
+static const uint32_t row4[4] = {0xff102030u, 0x00abcdefu, 0x80ff8040u, 0xffffffffu};
+
+static void test_blits(void) {
+  saf_blit_state st;
+  saf_blit_source s = sprite(4, 1, row4);
+  CHECK(s.flags == (SAF_BLIT_SRC_HAS_ALPHA | SAF_BLIT_SRC_HAS_TRANS));
+  surface(&sa, 4, 1, SAF_BLIT_SCREEN32, 0x00204060u);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_blit(&st, &sa.d, &s, 0, 0, NULL);
+  CHECK(at(&sa, 0, 0) == 0xff102030u && at(&sa, 1, 0) == 0x00204060u && at(&sa, 2, 0) == 0x80906050u &&
+        at(&sa, 3, 0) == 0xffffffffu);
+
+  surface(&sa, 4, 1, SAF_BLIT_SCREEN32, 0x00204060u);
+  saf_blit_state_init(&st, &sa.d);
+  st.color = 0xff808080u;
+  st.flags = SAF_BLIT_COLORIZE;
+  saf_blit_blit(&st, &sa.d, &s, 0, 0, NULL);
+  CHECK(at(&sa, 0, 0) == 0x00081018u && at(&sa, 1, 0) == 0x00204060u && at(&sa, 2, 0) == 0x00504040u &&
+        at(&sa, 3, 0) == 0x007f7f7fu);
+
+  surface(&sa, 4, 1, SAF_BLIT_SCREEN32, 0x00204060u);
+  saf_blit_state_init(&st, &sa.d);
+  st.draw_mode = SAF_BLIT_ADDITIVE;
+  saf_blit_blit(&st, &sa.d, &s, 0, 0, NULL);
+  CHECK(at(&sa, 0, 0) == 0x00306090u && at(&sa, 1, 0) == 0x00204060u && at(&sa, 2, 0) == 0x00a08080u &&
+        at(&sa, 3, 0) == 0x00ffffffu);
+
+  /* mirrored, whole and clipped */
+  surface(&sa, 4, 1, SAF_BLIT_SCREEN32, 0x00204060u);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_blit_mirror(&st, &sa.d, &s, 0, 0, NULL);
+  CHECK(at(&sa, 0, 0) == 0xffffffffu && at(&sa, 1, 0) == 0x80906050u && at(&sa, 2, 0) == 0x00204060u &&
+        at(&sa, 3, 0) == 0xff102030u);
+  surface(&sa, 4, 1, SAF_BLIT_SCREEN32, 0x00204060u);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_rect c = R(1, 0, 2, 1);
+  saf_blit_clip(&st, &c);
+  saf_blit_blit_mirror(&st, &sa.d, &s, 0, 0, NULL);
+  CHECK(at(&sa, 0, 0) == 0x00204060u && at(&sa, 1, 0) == 0x80906050u && at(&sa, 2, 0) == 0x00204060u &&
+        at(&sa, 3, 0) == 0x00204060u);
+  /* the same clip, not mirrored, and a source rect */
+  surface(&sa, 4, 1, SAF_BLIT_SCREEN32, 0x00204060u);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_clip(&st, &c);
+  saf_blit_rect sr = R(2, 0, 2, 1);
+  saf_blit_blit(&st, &sa.d, &s, 0, 0, &sr);
+  CHECK(at(&sa, 0, 0) == 0x00204060u && at(&sa, 1, 0) == 0xffffffffu && at(&sa, 2, 0) == 0x00204060u);
+  sr = R(3, 0, 2, 1); /* past the image's edge: nothing */
+  saf_blit_blit(&st, &sa.d, &s, 0, 0, &sr);
+  CHECK(at(&sa, 1, 0) == 0xffffffffu);
+
+  /* an image with alpha as the destination: MemoryImage's blend. Even an opaque source pixel
+   * comes out a step darker, (c * 255) >> 8, which 1.3's source notes as a rounding TODO */
+  surface(&sa, 4, 1, SAF_BLIT_IMAGE32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_blit(&st, &sa.d, &s, 0, 0, NULL);
+  CHECK(at(&sa, 0, 0) == 0xff0f1f2fu && at(&sa, 1, 0) == 0 && at(&sa, 2, 0) == 0x80fe7f3fu);
+
+  /* 565 */
+  surface(&sa, 4, 1, SAF_BLIT_SCREEN16, 0);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_blit(&st, &sa.d, &s, 0, 0, NULL);
+  CHECK(at(&sa, 3, 0) == 0xffffu && at(&sa, 2, 0) == 0x8204u && at(&sa, 1, 0) == 0);
+
+  /* a display surface read as a source is opaque whatever its top byte holds */
+  static const uint32_t screen[2] = {0x00112233u, 0x7f445566u};
+  saf_blit_source sc = sprite(2, 1, screen);
+  sc.flags = SAF_BLIT_SRC_NO_ALPHA;
+  surface(&sa, 2, 1, SAF_BLIT_SCREEN32, 0x00abcdefu);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_blit(&st, &sa.d, &sc, 0, 0, NULL);
+  CHECK(at(&sa, 0, 0) == 0xff112233u && at(&sa, 1, 0) == 0xff445566u);
+  surface(&sa, 2, 1, SAF_BLIT_SCREEN32, 0x00abcdefu);
+  saf_blit_blit_mirror(&st, &sa.d, &sc, 0, 0, NULL);
+  CHECK(at(&sa, 0, 0) == 0xff445566u && at(&sa, 1, 0) == 0xff112233u);
+
+  /* cels: the second cel of a two-cel strip */
+  static const uint32_t strip[8] = {0xff000001u, 0xff000002u, 0xff000003u, 0xff000004u,
+                                    0xff000005u, 0xff000006u, 0xff000007u, 0xff000008u};
+  saf_blit_source stp = sprite(4, 2, strip);
+  surface(&sa, 2, 2, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_blit_cel(&st, &sa.d, &stp, 0, 0, 2, 1, 1);
+  CHECK(at(&sa, 0, 0) == 0xff000003u && at(&sa, 1, 1) == 0xff000008u);
+  saf_blit_blit_cel(&st, &sa.d, &stp, 0, 0, 2, 1, 2);
+  CHECK(at(&sa, 0, 0) == 0xff000003u);
+
+  /* rows wider than one chunk, mirrored, with pitch padding */
+  static uint32_t wide[2 * 600];
+  for (int i = 0; i < 2 * 600; i++) wide[i] = 0xff000000u | (uint32_t)i;
+  saf_blit_source ws;
+  ws.pixels = wide;
+  ws.pitch = 600 * 4;
+  ws.w = 590;
+  ws.h = 2;
+  ws.flags = 0;
+  surface(&sb, 590, 2, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sb.d);
+  saf_blit_blit_mirror(&st, &sb.d, &ws, 0, 0, NULL);
+  int ok = 1;
+  for (int y = 0; y < 2; y++)
+    for (int x = 0; x < 590; x++) ok &= at(&sb, x, y) == (0xff000000u | (uint32_t)(y * 600 + 589 - x));
+  CHECK(ok);
+}
+
+static void test_stretch_and_box(void) {
+  saf_blit_state st;
+  static const uint32_t abcd[4] = {0xff0000a0u, 0xff0000b0u, 0xff0000c0u, 0xff0000d0u};
+  saf_blit_source s = sprite(4, 1, abcd);
+  surface(&sa, 8, 1, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_rect dr = R(0, 0, 8, 1);
+  saf_blit_stretch(&st, &sa.d, &s, &dr, NULL, 0);
+  uint32_t want[8] = {0xa0, 0xa0, 0xb0, 0xb0, 0xc0, 0xc0, 0xd0, 0xd0};
+  for (int i = 0; i < 8; i++) CHECK(at(&sa, i, 0) == (0xff000000u | want[i]));
+  saf_blit_stretch(&st, &sa.d, &s, &dr, NULL, 1);
+  for (int i = 0; i < 8; i++) CHECK(at(&sa, i, 0) == (0xff000000u | want[7 - i]));
+  /* clipped on the left, then mirrored and clipped on the right */
+  surface(&sa, 8, 1, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_rect c = R(3, 0, 5, 1);
+  saf_blit_clip(&st, &c);
+  saf_blit_stretch(&st, &sa.d, &s, &dr, NULL, 0);
+  CHECK(at(&sa, 2, 0) == 0 && at(&sa, 3, 0) == 0xff0000b0u && at(&sa, 4, 0) == 0xff0000c0u &&
+        at(&sa, 7, 0) == 0xff0000d0u);
+  surface(&sa, 8, 1, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  c = R(0, 0, 5, 1);
+  saf_blit_clip(&st, &c);
+  saf_blit_stretch(&st, &sa.d, &s, &dr, NULL, 1);
+  CHECK(at(&sa, 0, 0) == 0xff0000d0u && at(&sa, 2, 0) == 0xff0000c0u && at(&sa, 4, 0) == 0xff0000b0u &&
+        at(&sa, 5, 0) == 0);
+  /* three into two: steps of 1.5 */
+  saf_blit_rect src3 = R(0, 0, 3, 1);
+  surface(&sa, 2, 1, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_rect d2 = R(0, 0, 2, 1);
+  saf_blit_stretch(&st, &sa.d, &s, &d2, &src3, 0);
+  CHECK(at(&sa, 0, 0) == 0xff0000a0u && at(&sa, 1, 0) == 0xff0000b0u);
+
+  /* nine-slice: a 3 by 3 source into 5 by 4 */
+  uint32_t nine[9];
+  for (int i = 0; i < 9; i++) nine[i] = 0xff000000u | (uint32_t)(i + 1);
+  saf_blit_source box = sprite(3, 3, nine);
+  surface(&sa, 5, 4, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_rect bd = R(0, 0, 5, 4);
+  saf_blit_nine_slice(&st, &sa.d, &box, NULL, &bd);
+  static const uint32_t expect[4][5] = {{1, 2, 2, 2, 3}, {4, 5, 5, 5, 6}, {4, 5, 5, 5, 6}, {7, 8, 8, 8, 9}};
+  for (int y = 0; y < 4; y++)
+    for (int x = 0; x < 5; x++) CHECK(at(&sa, x, y) == (0xff000000u | expect[y][x]));
+}
+
+static void test_lines_and_polys(void) {
+  saf_blit_state st;
+  surface(&sa, 6, 6, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_line(&st, &sa.d, 0, 0, 4, 2);
+  CHECK(count_not(&sa, 0) == 5 && at(&sa, 0, 0) == 0x00fefefeu && at(&sa, 1, 0) && at(&sa, 2, 1) && at(&sa, 3, 1) &&
+        at(&sa, 4, 2));
+  surface(&sa, 6, 6, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_rect c = R(0, 0, 4, 4);
+  saf_blit_clip(&st, &c);
+  saf_blit_line(&st, &sa.d, -2, -2, 5, 5);
+  CHECK(count_not(&sa, 0) == 4 && at(&sa, 0, 0) && at(&sa, 1, 1) && at(&sa, 2, 2) && at(&sa, 3, 3));
+  /* reversed ends draw the same pixels */
+  surface(&sa, 6, 6, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_line(&st, &sa.d, 4, 2, 0, 0);
+  CHECK(count_not(&sa, 0) == 5 && at(&sa, 2, 1) && at(&sa, 4, 2));
+  /* translucent sloped pixel */
+  surface(&sa, 3, 2, SAF_BLIT_SCREEN32, 0x000000ffu);
+  saf_blit_state_init(&st, &sa.d);
+  st.color = 0x80ff0000u;
+  saf_blit_line(&st, &sa.d, 0, 0, 2, 1);
+  CHECK(at(&sa, 0, 0) == 0x007f007fu);
+  /* level line: a fill */
+  surface(&sa, 6, 1, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_line(&st, &sa.d, 4, 0, 1, 0);
+  CHECK(count_not(&sa, 0) == 4 && at(&sa, 1, 0) == 0x00fefefeu && at(&sa, 4, 0) && !at(&sa, 5, 0));
+
+  surface(&sa, 6, 6, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  static const int32_t square[8] = {1, 1, 4, 1, 4, 4, 1, 4};
+  saf_blit_poly_fill(&st, &sa.d, square, 4, 1);
+  CHECK(count_not(&sa, 0) == 9 && at(&sa, 1, 1) && at(&sa, 3, 3) && !at(&sa, 4, 4));
+  surface(&sa, 6, 6, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  static const int32_t tri[6] = {0, 0, 4, 0, 0, 4};
+  saf_blit_poly_fill(&st, &sa.d, tri, 3, 1);
+  CHECK(count_not(&sa, 0) == 10 && at(&sa, 3, 0) && !at(&sa, 4, 0) && at(&sa, 2, 1) && !at(&sa, 3, 1) &&
+        at(&sa, 0, 3) && !at(&sa, 1, 3));
+}
+
+/* ---- against 1.3 -------------------------------------------------------------------------- */
+
+#define SRC_MAX_PIXELS (24 * 11)
+
+static uint32_t golden_pixels[GOLDEN_SOURCES][SRC_MAX_PIXELS];
+
+/* The golden sources. The PAL source is expanded through its palette, and its flags come from
+ * the whole palette, as 1.3's CommitBits judges a palettized image. */
+static void golden_sources(saf_blit_source* out) {
+  static uint32_t palette[256];
+  for (uint32_t i = 0; i < 256; i++) palette[i] = golden_palette(i);
+  for (int src = 0; src < GOLDEN_SOURCES; src++) {
+    int32_t w = golden_src_size[src][0], h = golden_src_size[src][1];
+    for (int32_t y = 0; y < h; y++)
+      for (int32_t x = 0; x < w; x++) {
+        uint32_t v = golden_src_pixel(src, x, y);
+        golden_pixels[src][y * w + x] = src == GOLDEN_SRC_PAL ? palette[v] : v;
+      }
+    out[src].pixels = golden_pixels[src];
+    out[src].pitch = w * 4;
+    out[src].w = w;
+    out[src].h = h;
+    out[src].flags = src == GOLDEN_SRC_PAL ? saf_blit_scan(palette, 256 * 4, 256, 1)
+                                           : saf_blit_scan(golden_pixels[src], w * 4, w, h);
+  }
+}
+
+static const int32_t golden_kind[GOLDEN_KINDS] = {SAF_BLIT_SCREEN32, SAF_BLIT_SCREEN16, SAF_BLIT_IMAGE32};
+
+static void golden_dest(Surface* s, int k) {
+  surface(s, GOLDEN_W, GOLDEN_H, golden_kind[k], 0);
+  for (int32_t y = 0; y < GOLDEN_H; y++)
+    for (int32_t x = 0; x < GOLDEN_W; x++) {
+      uint32_t v = golden_dst_pixel(k, x, y);
+      if (k == GOLDEN_SCREEN16) s->px16[y * GOLDEN_W + x] = (uint16_t)v;
+      else s->px32[y * GOLDEN_W + x] = v;
+    }
+}
+
+static void golden_draw(saf_blit_state* st, const saf_blit_dest* d, const GoldenScene* scene,
+                        const saf_blit_source* sources) {
+  for (const GoldenOp* op = scene->ops; op->op != GOLDEN_END; op++) {
+    const int32_t* a = op->a;
+    saf_blit_rect r = R(a[0], a[1], a[2], a[3]);
+    switch (op->op) {
+      case GOLDEN_TRANSLATE: saf_blit_translate(st, a[0], a[1]); break;
+      case GOLDEN_CLIP: saf_blit_clip(st, &r); break;
+      case GOLDEN_FAST:
+        if (a[0]) st->flags |= SAF_BLIT_FAST_STRETCH;
+        else st->flags &= (uint8_t)~SAF_BLIT_FAST_STRETCH;
+        break;
+      case GOLDEN_FILL: saf_blit_fill_rect(st, d, &r); break;
+      case GOLDEN_RECT: saf_blit_draw_rect(st, d, &r); break;
+      case GOLDEN_LINE: saf_blit_line(st, d, a[0], a[1], a[2], a[3]); break;
+      case GOLDEN_POLY: saf_blit_poly_fill(st, d, &golden_points[a[2]][0], (uint32_t)a[0], a[1] != 0); break;
+      case GOLDEN_BLIT:
+      case GOLDEN_MIRROR: {
+        saf_blit_rect src = R(a[3], a[4], a[5], a[6]);
+        const saf_blit_rect* sp = a[5] ? &src : NULL;
+        if (op->op == GOLDEN_BLIT) saf_blit_blit(st, d, &sources[a[0]], a[1], a[2], sp);
+        else saf_blit_blit_mirror(st, d, &sources[a[0]], a[1], a[2], sp);
+        break;
+      }
+      case GOLDEN_CEL: {
+        /* the strip is the only source with cels: three across */
+        int32_t cols = a[0] == GOLDEN_SRC_STRIP ? 3 : 1;
+        saf_blit_blit_cel(st, d, &sources[a[0]], a[1], a[2], cols, 1, a[3]);
+        break;
+      }
+      case GOLDEN_STRETCH:
+      case GOLDEN_STRETCH_MIR: {
+        saf_blit_rect dst = R(a[1], a[2], a[3], a[4]);
+        saf_blit_rect src = R(a[5], a[6], a[7], a[8]);
+        saf_blit_stretch(st, d, &sources[a[0]], &dst, a[7] ? &src : NULL, op->op == GOLDEN_STRETCH_MIR);
+        break;
+      }
+      case GOLDEN_BOX: {
+        saf_blit_rect dst = R(a[1], a[2], a[3], a[4]);
+        saf_blit_rect src = R(0, 0, sources[a[0]].w, sources[a[0]].h);
+        saf_blit_nine_slice(st, d, &sources[a[0]], &src, &dst);
+        break;
+      }
+      default: break;
+    }
+  }
+}
+
+static uint32_t get32(const uint8_t* p) {
+  return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static uint8_t file[2u << 20];
+
+static void test_goldens(void) {
+  static const char path[] = SAF_BLIT_GOLDENS;
+  FILE* f = fopen(path, "rb");
+  if (!f) {
+    printf("FAILED: can't open %s (tools/goldens/make_goldens.sh makes it)\n", path);
+    failures++;
+    return;
+  }
+  size_t size = fread(file, 1, sizeof(file), f);
+  fclose(f);
+  const size_t case_bytes = 12 + 4u * GOLDEN_W * GOLDEN_H;
+  uint32_t count = GOLDEN_SCENES * GOLDEN_VARIANTS * GOLDEN_KINDS;
+  if (size < 12 || get32(file) != GOLDEN_MAGIC || get32(file + 4) != GOLDEN_VERSION || get32(file + 8) != count ||
+      size != 12 + count * case_bytes) {
+    printf("FAILED: %s doesn't match golden_cases.h; run make_goldens.sh again\n", path);
+    failures++;
+    return;
+  }
+  static const char* const kinds[GOLDEN_KINDS] = {"32-bit display", "565 display", "image with alpha"};
+  saf_blit_source sources[GOLDEN_SOURCES];
+  const uint8_t* p = file + 12;
+  int compared = 0, differing = 0, known = 0;
+  for (int s = 0; s < GOLDEN_SCENES; s++) {
+    int known_pixels = 0, known_cases = 0;
+    for (int v = 0; v < GOLDEN_VARIANTS; v++) {
+      for (int k = 0; k < GOLDEN_KINDS; k++, p += case_bytes) {
+        if (get32(p) != (uint32_t)s || get32(p + 4) != (uint32_t)v || get32(p + 8) != (uint32_t)k) {
+          printf("FAILED: %s holds the cases out of order\n", path);
+          failures++;
+          return;
+        }
+        golden_sources(sources);
+        golden_dest(&sa, k);
+        saf_blit_state st;
+        saf_blit_state_init(&st, &sa.d);
+        st.color = golden_variants[v].color;
+        st.draw_mode = golden_variants[v].additive ? SAF_BLIT_ADDITIVE : SAF_BLIT_NORMAL;
+        st.flags = golden_variants[v].colorize ? SAF_BLIT_COLORIZE : 0;
+        golden_draw(&st, &sa.d, &golden_scenes[s], sources);
+        int bad = 0;
+        for (int32_t y = 0; y < GOLDEN_H; y++) {
+          for (int32_t x = 0; x < GOLDEN_W; x++) {
+            uint32_t want = get32(p + 12 + 4u * (uint32_t)(y * GOLDEN_W + x)), got = at(&sa, x, y);
+            if (want == got) continue;
+            if (bad++ < 3 && !golden_scenes[s].known_diff)
+              printf("FAILED golden \"%s\", variant %d, %s: (%d,%d) is %08x, 1.3 drew %08x\n", golden_scenes[s].name,
+                     v, kinds[k], (int)x, (int)y, (unsigned)got, (unsigned)want);
+          }
+        }
+        if (golden_scenes[s].known_diff) {
+          known++;
+          known_pixels += bad;
+          known_cases += bad != 0;
+          continue;
+        }
+        compared++;
+        if (bad) {
+          differing++;
+          failures++;
+          if (bad > 3) printf("  ... %d pixels differ in all\n", bad);
+        }
+      }
+    }
+    if (golden_scenes[s].known_diff)
+      printf("known difference \"%s\": %d pixels differ, in %d of %d cases\n", golden_scenes[s].name, known_pixels,
+             known_cases, GOLDEN_VARIANTS * GOLDEN_KINDS);
+  }
+  printf("goldens: %d cases compared, %d differ; %d known-difference cases not compared\n", compared, differing,
+         known);
+}
+
+int main(void) {
+  test_state();
+  test_scan_and_cels();
+  test_fills();
+  test_blits();
+  test_stretch_and_box();
+  test_lines_and_polys();
+  test_goldens();
+  if (failures) printf("%d checks failed\n", failures);
+  else printf("saf_blit: all checks passed\n");
+  return failures ? 1 : 0;
+}
