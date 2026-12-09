@@ -1,0 +1,32 @@
+cmake_minimum_required(VERSION 3.16)
+project(saf_blit C CXX)
+
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+set(SAF_BLIT_WARNINGS -Wall -Wextra -Werror)
+
+add_library(saf_blit src/saf_blit.c)
+target_include_directories(saf_blit PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_options(saf_blit PRIVATE ${SAF_BLIT_WARNINGS})
+
+# The public header has to compile on its own, as C99 and as C++.
+add_library(saf_blit_header_c OBJECT test/header_alone.c)
+target_include_directories(saf_blit_header_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_options(saf_blit_header_c PRIVATE ${SAF_BLIT_WARNINGS} -pedantic)
+
+add_library(saf_blit_header_cxx OBJECT test/header_alone.cpp)
+target_include_directories(saf_blit_header_cxx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_options(saf_blit_header_cxx PRIVATE ${SAF_BLIT_WARNINGS} -pedantic)
+set_target_properties(saf_blit_header_cxx PROPERTIES CXX_STANDARD 98 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+
+include(CTest)
+if(BUILD_TESTING)
+  add_executable(test_saf_blit test/test_saf_blit.c)
+  target_link_libraries(test_saf_blit PRIVATE saf_blit)
+  target_compile_options(test_saf_blit PRIVATE ${SAF_BLIT_WARNINGS})
+  target_compile_definitions(test_saf_blit PRIVATE
+    SAF_BLIT_GOLDENS="${CMAKE_CURRENT_SOURCE_DIR}/testdata/goldens/saf13_blit.bin")
+  add_test(NAME saf_blit COMMAND test_saf_blit)
+endif()
