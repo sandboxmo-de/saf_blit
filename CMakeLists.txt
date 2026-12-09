@@ -17,6 +17,15 @@ endif()
 add_library(saf_blit src/saf_blit.c)
 target_include_directories(saf_blit PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_options(saf_blit PRIVATE ${SAF_BLIT_WARNINGS})
+# The rotated draws need their multiplies and adds rounded one at a time, as 1.3's were;
+# src/saf_blit.c says the same to compilers that read FP_CONTRACT.
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(saf_blit PRIVATE -ffp-contract=off)
+endif()
+# cos and sin, for the rotated draws
+if(UNIX AND NOT APPLE)
+  target_link_libraries(saf_blit PUBLIC m)
+endif()
 
 # The public header has to compile on its own, as C99 and as C++.
 add_library(saf_blit_header_c OBJECT test/header_alone.c)
@@ -34,6 +43,7 @@ if(BUILD_TESTING)
   target_link_libraries(test_saf_blit PRIVATE saf_blit)
   target_compile_options(test_saf_blit PRIVATE ${SAF_BLIT_WARNINGS})
   target_compile_definitions(test_saf_blit PRIVATE
-    SAF_BLIT_GOLDENS="${CMAKE_CURRENT_SOURCE_DIR}/testdata/goldens/saf13_blit.bin")
+    SAF_BLIT_GOLDENS="${CMAKE_CURRENT_SOURCE_DIR}/testdata/goldens/saf13_blit.bin"
+    SAF_BLIT_XFORM_GOLDENS="${CMAKE_CURRENT_SOURCE_DIR}/testdata/goldens/saf13_xform.bin")
   add_test(NAME saf_blit COMMAND test_saf_blit)
 endif()

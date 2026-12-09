@@ -7,6 +7,7 @@
  * known_diff are drawn and their differing pixels counted, but they don't fail the test. */
 #include "saf_blit.h"
 #include "golden_cases.h"
+#include "golden_xform_cases.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -404,6 +405,28 @@ static void test_lines_and_polys(void) {
         at(&sa, 0, 3) && !at(&sa, 1, 3));
 }
 
+static void test_rotated(void) {
+  saf_blit_state st;
+  /* At angle 0 on whole pixels each pixel reads one source pixel at a weight of 254. 1.3's
+   * bounds on the source point leave out the first and last columns and the last row, so a 3
+   * by 3 source draws two pixels. */
+  static const uint32_t px[9] = {0xff102030u, 0xff405060u, 0xff708090u, 0xffa0b0c0u, 0xffd0e0f0u,
+                                 0xff010203u, 0xff040506u, 0xff070809u, 0xff0a0b0cu};
+  saf_blit_source s = sprite(3, 3, px);
+  surface(&sa, 4, 4, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_blit_f(&st, &sa.d, &s, 1.0f, 1.0f, NULL);
+  CHECK(count_not(&sa, 0) == 2 && at(&sa, 2, 1) == 0x003f4f5fu && at(&sa, 2, 2) == 0x00cedeeeu);
+  /* bad input draws nothing */
+  surface(&sa, 4, 4, SAF_BLIT_SCREEN32, 0);
+  saf_blit_blit_rotated(&st, &sa.d, NULL, 0, 0, 0.5, 1, 1, NULL);
+  saf_blit_rect outside = R(2, 2, 2, 2);
+  saf_blit_blit_rotated(&st, &sa.d, &s, 0, 0, 0.5, 1, 1, &outside);
+  saf_blit_blit_rotated(&st, &sa.d, &s, 0, 0, 0.0 / 0.0, 1, 1, NULL);
+  saf_blit_blit_f(&st, &sa.d, &s, 1e30f, -1e30f, NULL);
+  CHECK(count_not(&sa, 0) == 0);
+}
+
 /* ---- against 1.3 -------------------------------------------------------------------------- */
 
 #define SRC_MAX_PIXELS (24 * 11)
@@ -491,14 +514,49 @@ static void golden_draw(saf_blit_state* st, const saf_blit_dest* d, const Golden
   }
 }
 
+static saf_blit_rect xop_rect(const saf_blit_source* src, const int32_t* i) {
+  return i[2] ? R(i[0], i[1], i[2], i[3]) : R(0, 0, src->w, src->h);
+}
+
+static void golden_xform_draw(saf_blit_state* st, const saf_blit_dest* d, const GoldenXScene* scene,
+                              const saf_blit_source* sources) {
+  for (const GoldenXOp* op = scene->ops; op->op != GX_END; op++) {
+    const int32_t* i = op->i;
+    const float* f = op->f;
+    const saf_blit_source* src = &sources[op->src];
+    saf_blit_rect r = xop_rect(src, i);
+    const saf_blit_rect* rp = i[2] ? &r : NULL;
+    switch (op->op) {
+      case GX_TRANSLATE: saf_blit_translate(st, i[0], i[1]); break;
+      case GX_CLIP: {
+        saf_blit_rect c = R(i[0], i[1], i[2], i[3]);
+        saf_blit_clip(st, &c);
+        break;
+      }
+      case GX_ROTATE:
+        /* the centre each of Graphics' overloads picks */
+        if (op->form == GX_ROT_CENTRE)
+          saf_blit_blit_rotated(st, d, src, f[0], f[1], op->rot, f[2], f[3], rp);
+        else if (op->form == GX_ROT_INT)
+          saf_blit_blit_rotated(st, d, src, (float)(int32_t)f[0], (float)(int32_t)f[1], op->rot, (float)(r.w / 2),
+                                (float)(r.h / 2), rp);
+        else
+          saf_blit_blit_rotated(st, d, src, f[0], f[1], op->rot, (float)r.w / 2.0f, (float)r.h / 2.0f, rp);
+        break;
+      case GX_BLIT_F: saf_blit_blit_f(st, d, src, f[0], f[1], rp); break;
+      default: break;
+    }
+  }
+}
+
 static uint32_t get32(const uint8_t* p) {
   return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
 static uint8_t file[2u << 20];
 
-static void test_goldens(void) {
-  static const char path[] = SAF_BLIT_GOLDENS;
+/* One golden file: the blit cases (xform 0) or the rotated, matrix and triangle ones (xform 1). */
+static void test_goldens(const char* path, int xform) {
   FILE* f = fopen(path, "rb");
   if (!f) {
     printf("FAILED: can't open %s (tools/goldens/make_goldens.sh makes it)\n", path);
@@ -508,10 +566,12 @@ static void test_goldens(void) {
   size_t size = fread(file, 1, sizeof(file), f);
   fclose(f);
   const size_t case_bytes = 12 + 4u * GOLDEN_W * GOLDEN_H;
-  uint32_t count = GOLDEN_SCENES * GOLDEN_VARIANTS * GOLDEN_KINDS;
-  if (size < 12 || get32(file) != GOLDEN_MAGIC || get32(file + 4) != GOLDEN_VERSION || get32(file + 8) != count ||
+  int scenes = xform ? GOLDEN_XFORM_SCENES : GOLDEN_SCENES;
+  uint32_t count = (uint32_t)(scenes * GOLDEN_VARIANTS * GOLDEN_KINDS);
+  if (size < 12 || get32(file) != (xform ? GOLDEN_XFORM_MAGIC : GOLDEN_MAGIC) ||
+      get32(file + 4) != (xform ? GOLDEN_XFORM_VERSION : GOLDEN_VERSION) || get32(file + 8) != count ||
       size != 12 + count * case_bytes) {
-    printf("FAILED: %s doesn't match golden_cases.h; run make_goldens.sh again\n", path);
+    printf("FAILED: %s doesn't match its cases header; run make_goldens.sh again\n", path);
     failures++;
     return;
   }
@@ -519,7 +579,9 @@ static void test_goldens(void) {
   saf_blit_source sources[GOLDEN_SOURCES];
   const uint8_t* p = file + 12;
   int compared = 0, differing = 0, known = 0;
-  for (int s = 0; s < GOLDEN_SCENES; s++) {
+  for (int s = 0; s < scenes; s++) {
+    const char* name = xform ? golden_xform_scenes[s].name : golden_scenes[s].name;
+    int known_diff = xform ? 0 : golden_scenes[s].known_diff;
     int known_pixels = 0, known_cases = 0;
     for (int v = 0; v < GOLDEN_VARIANTS; v++) {
       for (int k = 0; k < GOLDEN_KINDS; k++, p += case_bytes) {
@@ -535,18 +597,19 @@ static void test_goldens(void) {
         st.color = golden_variants[v].color;
         st.draw_mode = golden_variants[v].additive ? SAF_BLIT_ADDITIVE : SAF_BLIT_NORMAL;
         st.flags = golden_variants[v].colorize ? SAF_BLIT_COLORIZE : 0;
-        golden_draw(&st, &sa.d, &golden_scenes[s], sources);
+        if (xform) golden_xform_draw(&st, &sa.d, &golden_xform_scenes[s], sources);
+        else golden_draw(&st, &sa.d, &golden_scenes[s], sources);
         int bad = 0;
         for (int32_t y = 0; y < GOLDEN_H; y++) {
           for (int32_t x = 0; x < GOLDEN_W; x++) {
             uint32_t want = get32(p + 12 + 4u * (uint32_t)(y * GOLDEN_W + x)), got = at(&sa, x, y);
             if (want == got) continue;
-            if (bad++ < 3 && !golden_scenes[s].known_diff)
-              printf("FAILED golden \"%s\", variant %d, %s: (%d,%d) is %08x, 1.3 drew %08x\n", golden_scenes[s].name,
-                     v, kinds[k], (int)x, (int)y, (unsigned)got, (unsigned)want);
+            if (bad++ < 3 && !known_diff)
+              printf("FAILED golden \"%s\", variant %d, %s: (%d,%d) is %08x, 1.3 drew %08x\n", name, v, kinds[k],
+                     (int)x, (int)y, (unsigned)got, (unsigned)want);
           }
         }
-        if (golden_scenes[s].known_diff) {
+        if (known_diff) {
           known++;
           known_pixels += bad;
           known_cases += bad != 0;
@@ -560,12 +623,12 @@ static void test_goldens(void) {
         }
       }
     }
-    if (golden_scenes[s].known_diff)
-      printf("known difference \"%s\": %d pixels differ, in %d of %d cases\n", golden_scenes[s].name, known_pixels,
-             known_cases, GOLDEN_VARIANTS * GOLDEN_KINDS);
+    if (known_diff)
+      printf("known difference \"%s\": %d pixels differ, in %d of %d cases\n", name, known_pixels, known_cases,
+             GOLDEN_VARIANTS * GOLDEN_KINDS);
   }
-  printf("goldens: %d cases compared, %d differ; %d known-difference cases not compared\n", compared, differing,
-         known);
+  printf("%s goldens: %d cases compared, %d differ; %d known-difference cases not compared\n", xform ? "xform" : "blit",
+         compared, differing, known);
 }
 
 int main(void) {
@@ -575,7 +638,9 @@ int main(void) {
   test_blits();
   test_stretch_and_box();
   test_lines_and_polys();
-  test_goldens();
+  test_rotated();
+  test_goldens(SAF_BLIT_GOLDENS, 0);
+  test_goldens(SAF_BLIT_XFORM_GOLDENS, 1);
   if (failures) printf("%d checks failed\n", failures);
   else printf("saf_blit: all checks passed\n");
   return failures ? 1 : 0;

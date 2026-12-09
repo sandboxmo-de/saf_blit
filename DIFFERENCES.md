@@ -41,6 +41,36 @@ mode they take the nearest path and match.
 **Lines longer than 2^20 pixels in x or y aren't drawn.** That keeps the exact arithmetic inside
 64 bits.
 
+## Floating point
+
+**The rotated blits round like SSE2, not like the x87.** `DDImage::BltRotated`,
+`MemoryImage::BltRotated` and `BltRotatedClipHelper` set up their stepping in floats and doubles,
+and `DrawImageF` goes through the same code. saf_blit does the same operations in the same
+order, with every float result rounded to float, every double result to double, and no fused
+multiply-adds. That's what SSE2 and ARM do, and it's how the golden host runs here (arm64,
+`-ffp-contract=off`), so the golden cases match. 1.3 itself was built by MSVC 7 for the x87,
+which can differ in three ways:
+
+- The x87 keeps intermediate results in its registers at the precision control's setting and
+  rounds a float to 24 bits only when it's stored to memory, which the optimiser decides. With
+  the default 53-bit setting, the double arithmetic comes out the same as here; the float
+  arithmetic can come out more precise. The floats are the corner positions in
+  `BltRotatedClipHelper`, which set the box of destination pixels visited, and the row offsets
+  `aBaseX` and `aBaseY` in `BltRotatedHelper.inc`. For positions and centres with few
+  fractional bits (whole numbers, halves, quarters) these are exact either way. Otherwise the
+  box can come out a pixel larger or smaller along an edge, or a sample point can move by one
+  step of 1/65536 pixel, which changes a filter weight's low bits and now and then a pixel.
+- Direct3D sets the precision control to 24 bits when it starts up, unless the game asks it not
+  to, and then the double arithmetic is rounded to float precision as well. A game in software
+  mode that never started Direct3D keeps 53 bits.
+- `cos` and `sin` come from the platform's C library here and from MSVC's runtime in 1.3. MSVC
+  7's `cosf` and `sinf` are `(float)cos((double)x)` and `(float)sin((double)x)`, and saf_blit
+  and the golden host compute them that way. A last-place difference in `cos` or `sin` changes
+  the 16.16 steps only when a value lands within a rounding error of a step boundary.
+
+Telling how often any of this changes a pixel would take goldens drawn by an x87 build of the
+same code, which this repo doesn't have.
+
 ## Paths saf_blit doesn't have
 
 **Hardware and 3D drawing.** 1.3 hands some blits to DirectDraw (a colour-keyed blit of a DDImage
@@ -57,8 +87,8 @@ has no such switch; a caller that needs it sets those pixels' alpha to 0 first.
 **`PolyFill`'s convex short cut.** In 1.3 `convex` only matters for the Direct3D path. saf_blit
 fills every polygon with the scanline fill, and takes at most 64 points.
 
-**Not covered at all:** rotated, matrix and triangle blits (`BltRotated`, `BltMatrix`,
-`BltTrianglesTex`, and `BltF`'s sub-pixel placement), anti-aliased lines (`DrawLineAA`), text
+**Not covered at all:** matrix and triangle blits (`BltMatrix`, `BltTrianglesTex`), anti-aliased
+lines (`DrawLineAA`), text
 (`ImageFont`, `Graphics::WriteString`), and 16-bit or palettized sources. A palettized image can
 be drawn by expanding it through its palette first, with its flags taken from the whole palette,
 which is what the golden PAL source does.
@@ -84,6 +114,10 @@ display surface (`SAF_BLIT_SCREEN32`).
   the resulting alpha.
 - A cel number outside the grid draws nothing.
 - A clip rect larger than the destination is cut to the destination.
+- A rotated blit reads a source pixel outside the image as 0. 1.3's own bounds keep its reads
+  inside the image, so this doesn't change any pixel 1.3 draws.
+- Positions too large for an int convert to 0x80000000, as MSVC's conversion does, instead of
+  being undefined.
 
 ## Notes on the golden host
 
@@ -95,5 +129,7 @@ These aren't differences in saf_blit, but they decide what "1.3's pixels" means 
   makes that work, and the shim maps it to `memmove`.
 - `gOptimizeSoftwareDrawing` is on, as 1.3 sets it for any display whose blue mask is below
   green and green below red.
+- The host is built with `-ffp-contract=off`, and its shim defines `cosf` and `sinf` the way
+  MSVC 7's `math.h` does; see "Floating point" above.
 - `extract.py` also takes a version-guarded framework tree with `-D SAF_VERSION=...` (compile
   the host with the same define). The goldens checked in here are from the 1.3 SDK drop only.

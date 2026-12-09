@@ -7,19 +7,30 @@
  * Extracted from the Sandbox core's src/graphics.c at commit 5056e67, with the source readers
  * and the cel rect from its src/image.c at the same commit. The arithmetic is unchanged; what
  * changed is the plumbing: plain destination and source structs in place of the Sandbox's
- * images, locks and graphics context.
+ * images, locks and graphics context. The rotated and sub-pixel draws at the end of the file
+ * were written for this library from 1.3's BltRotatedHelper.inc and the DDI_BltRotated*.inc and
+ * MI_BltRotated*.inc files that use it.
  *
  * The pixel arithmetic is 1.3's software path, worked to give the same numbers (Graphics.cpp
  * for clipping, DDImage.cpp and its DDI_*.inc files for a display surface, MemoryImage.cpp and
  * MI_*.inc for an image with alpha). Expressions are packed the way 1.3 packs them (two
  * channels in one 32-bit word in places) because the carries between channels are part of the
- * result. Everything is 32-bit unsigned arithmetic, as 1.3's ulong is.
+ * result. Pixels are 32-bit unsigned arithmetic, as 1.3's ulong is. The rotated draws set up
+ * their stepping in floats and doubles, as 1.3 does.
  *
  * Where this differs from 1.3 on purpose is listed in DIFFERENCES.md. */
 #include "saf_blit.h"
 
+#include <math.h>
 #include <stddef.h>
 #include <string.h>
+
+/* The rotated draws repeat 1.3's float and double operations one by one, and a fused
+ * multiply-add would round differently. GCC ignores this pragma, but doesn't fuse in its
+ * ISO C modes either, and the CMake build passes -ffp-contract=off as well. */
+#if defined(__clang__) || !defined(__GNUC__)
+#pragma STDC FP_CONTRACT OFF
+#endif
 
 /* The most source pixels converted in one go when a row has to be copied (mirrored, or read
  * without alpha). Wider rows are done in pieces. */
@@ -1166,4 +1177,345 @@ void saf_blit_nine_slice(const saf_blit_state* st, const saf_blit_dest* dst, con
       saf_blit_blit(&band, dst, src, d.x + cw + col * cmw, d.y + ch + row * cmh, &r);
     }
   }
+}
+
+/* ---- floating point helpers ---------------------------------------------------------------- */
+
+/* The rest of the file follows 1.3's float and double setup code, operation for operation; the
+ * pragma at the top keeps the compiler from fusing its multiplies and adds. */
+
+/* A float or double converted to int the way MSVC's code does it: truncated, with 0x80000000 for
+ * anything out of range or NaN, as the x87 gives. */
+static int32_t to_int(double v) {
+  if (!(v > -2147483649.0 && v < 2147483648.0)) return INT32_MIN;
+  return (int32_t)v;
+}
+
+/* 32-bit int arithmetic that wraps, as it does in 1.3's MSVC build. */
+static int32_t wadd(int32_t a, int32_t b) { return (int32_t)((uint32_t)a + (uint32_t)b); }
+static int32_t wsub(int32_t a, int32_t b) { return (int32_t)((uint32_t)a - (uint32_t)b); }
+static int32_t wmul(int32_t a, int32_t b) { return (int32_t)((uint32_t)a * (uint32_t)b); }
+static int32_t wdiv(int32_t a, int32_t b) { return b == -1 ? wsub(0, a) : a / b; }
+static int32_t asr(int32_t a, int n) { return a < 0 ? (int32_t)~(~(uint32_t)a >> n) : (int32_t)((uint32_t)a >> n); }
+
+/* MSVC 7's cosf and sinf: the double functions on the value as a float, rounded to float. */
+static float cos_f(double v) { return (float)cos((double)(float)v); }
+static float sin_f(double v) { return (float)sin((double)(float)v); }
+
+/* 1.3's FRect, which holds doubles. */
+typedef struct FRect {
+  double x, y, w, h;
+} FRect;
+
+/* TRect<double>::Intersection. */
+static FRect fisect(FRect a, FRect b) {
+  double x1 = a.x > b.x ? a.x : b.x;
+  double ax2 = a.x + a.w, bx2 = b.x + b.w;
+  double x2 = ax2 < bx2 ? ax2 : bx2;
+  double y1 = a.y > b.y ? a.y : b.y;
+  double ay2 = a.y + a.h, by2 = b.y + b.h;
+  double y2 = ay2 < by2 ? ay2 : by2;
+  FRect r = {0, 0, 0, 0};
+  if (x2 - x1 < 0 || y2 - y1 < 0) return r;
+  r.x = x1;
+  r.y = y1;
+  r.w = x2 - x1;
+  r.h = y2 - y1;
+  return r;
+}
+
+/* ---- rotated blits ------------------------------------------------------------------------- */
+
+/* MemoryImage::BltRotatedClipHelper: the bounding box of the turned source rect, in floats, cut
+ * to the clip. Returns 0 when nothing is left. */
+static int rot_bounds(float x, float y, int32_t sw, int32_t sh, saf_blit_rect clip, double rot, float cx, float cy,
+                      FRect* out) {
+  float c = cos_f(rot), s = sin_f(rot);
+  float px[4], py[4];
+  float min_x = 10000000, max_x = -10000000, min_y = 10000000, max_y = -10000000;
+  px[0] = 0, px[1] = (float)sw, px[2] = (float)sw, px[3] = 0;
+  py[0] = 0, py[1] = 0, py[2] = (float)sh, py[3] = (float)sh;
+  for (int i = 0; i < 4; i++) {
+    float ox = px[i] - cx;
+    float oy = py[i] - cy;
+    px[i] = (cx + ox * c + oy * s) + x;
+    py[i] = (cy + oy * c - ox * s) + y;
+    if (px[i] < min_x) min_x = px[i];
+    if (px[i] > max_x) max_x = px[i];
+    if (py[i] < min_y) min_y = py[i];
+    if (py[i] > max_y) max_y = py[i];
+  }
+  FRect fc = {clip.x, clip.y, clip.w, clip.h};
+  FRect box = {min_x, min_y, (double)(float)(max_x - min_x), (double)(float)(max_y - min_y)};
+  *out = fisect(box, fc);
+  return out->w > 0 && out->h > 0;
+}
+
+/* One rotated draw, as BltRotatedHelper.inc sets it up for DDI_BltRotated*.inc and
+ * MI_BltRotated*.inc. */
+typedef struct Rot {
+  const saf_blit_source* src;
+  int32_t sw, sh;   /* the source rect's size */
+  int32_t base;     /* where row 0 of the source rect starts, as an offset into the image */
+  int kind, mode, white;
+  uint32_t ca, cr, cg, cb; /* the colour, as each blitter prepares it */
+} Rot;
+
+/* The source pixel at offset i into the image, read as 1.3 reads it: rows the image's width
+ * apart. 1.3 never reads past the image here; an offset outside it reads as 0. */
+static uint32_t rot_read(const Rot* r, int32_t i) {
+  const saf_blit_source* s = r->src;
+  if (i < 0 || i >= s->w * s->h) return 0;
+  return src_pixel(s, i % s->w, i / s->w);
+}
+
+static uint32_t min_u(uint32_t a, uint32_t b) { return a < b ? a : b; }
+
+/* Writes one destination pixel from the four source pixels around (u, v) and their weights. */
+static void rot_pixel(const Rot* r, uint8_t* q, uint32_t s1, uint32_t s2, uint32_t s3, uint32_t s4, int32_t a1,
+                      int32_t a2, int32_t a3, int32_t a4) {
+  uint32_t A1 = (uint32_t)a1, A2 = (uint32_t)a2, A3 = (uint32_t)a3, A4 = (uint32_t)a4;
+  if (r->kind == SAF_BLIT_IMAGE32) {
+    uint32_t* p = (uint32_t*)(void*)q;
+    uint32_t dest = *p;
+    if (r->mode == SAF_BLIT_ADDITIVE) {
+      /* MI_BltRotated_Additive.inc; colorized, the weights aren't scaled by the colour's alpha */
+      if (A1 + A2 + A3 + A4 == 0) return;
+      uint32_t sr = (s1 & 0xff0000u) * A1 + (s2 & 0xff0000u) * A2 + (s3 & 0xff0000u) * A3 + (s4 & 0xff0000u) * A4;
+      uint32_t sg = (s1 & 0x00ff00u) * A1 + (s2 & 0x00ff00u) * A2 + (s3 & 0x00ff00u) * A3 + (s4 & 0x00ff00u) * A4;
+      uint32_t sb = (s1 & 0x0000ffu) * A1 + (s2 & 0x0000ffu) * A2 + (s3 & 0x0000ffu) * A3 + (s4 & 0x0000ffu) * A4;
+      uint32_t ro, go, bo;
+      if (r->white) {
+        ro = min_u((sr >> 24) + ((dest & 0xff0000u) >> 16), 255);
+        go = min_u((sg >> 16) + ((dest & 0x00ff00u) >> 8), 255);
+        bo = min_u((sb >> 8) + (dest & 0x0000ffu), 255);
+      } else {
+        ro = min_u((((sr >> 24) * r->cr) >> 8) + ((dest & 0xff0000u) >> 16), 255);
+        go = min_u(((sg * r->cg) >> 24) + ((dest & 0x00ff00u) >> 8), 255);
+        bo = min_u(((sb * r->cb) >> 16) + (dest & 0x0000ffu), 255);
+      }
+      *p = (dest & 0xff000000u) | ro << 16 | go << 8 | bo;
+      return;
+    }
+    /* MI_BltRotated.inc */
+    if (!r->white) {
+      A1 = (A1 * r->ca) >> 8;
+      A2 = (A2 * r->ca) >> 8;
+      A3 = (A3 * r->ca) >> 8;
+      A4 = (A4 * r->ca) >> 8;
+    }
+    uint32_t a = A1 + A2 + A3 + A4;
+    if (a == 0) return;
+    uint32_t sr = (s1 & 0xff0000u) * A1 + (s2 & 0xff0000u) * A2 + (s3 & 0xff0000u) * A3 + (s4 & 0xff0000u) * A4;
+    uint32_t sg = (s1 & 0x00ff00u) * A1 + (s2 & 0x00ff00u) * A2 + (s3 & 0x00ff00u) * A3 + (s4 & 0x00ff00u) * A4;
+    uint32_t sb = (s1 & 0x0000ffu) * A1 + (s2 & 0x0000ffu) * A2 + (s3 & 0x0000ffu) * A3 + (s4 & 0x0000ffu) * A4;
+    uint32_t rr, gg, bb;
+    if (r->white) {
+      rr = sr & 0xff000000u;
+      gg = sg & 0x00ff0000u;
+      bb = sb & 0x0000ff00u;
+      if (a > 250) {
+        *p = 0xff000000u | rr >> 8 | gg >> 8 | bb >> 8;
+        return;
+      }
+    } else {
+      /* the colorized form keeps green and blue 8 bits higher until the blend */
+      rr = (r->cr * (sr >> 8)) & 0xff000000u;
+      gg = ((sg & 0x00ff0000u) * r->cg) & 0xff000000u;
+      bb = ((sb & 0x0000ff00u) * r->cb) & 0x00ff0000u;
+      if (a > 250) {
+        *p = 0xff000000u | rr >> 8 | gg >> 16 | bb >> 16;
+        return;
+      }
+      gg >>= 8;
+      bb >>= 8;
+    }
+    uint32_t da = dest >> 24;
+    uint32_t dr = (((dest & 0xff0000u) * da) >> 8) & 0xff0000u;
+    uint32_t dg = (((dest & 0x00ff00u) * da) >> 8) & 0x00ff00u;
+    uint32_t db = (((dest & 0x0000ffu) * da) >> 8) & 0x0000ffu;
+    uint32_t fa = 256 - (((256 - a) * (256 - da)) >> 8);
+    rr = ((rr + (256 - a) * dr) / fa) & 0xff0000u;
+    gg = ((gg + (256 - a) * dg) / fa) & 0x00ff00u;
+    bb = ((bb + (256 - a) * db) / fa) & 0x0000ffu;
+    *p = (fa - 1) << 24 | rr | gg | bb;
+    return;
+  }
+
+  /* DDI_BltRotated.inc and DDI_BltRotated_Additive.inc on a display surface */
+  int is16 = r->kind == SAF_BLIT_SCREEN16;
+  uint32_t dest = is16 ? *(uint16_t*)(void*)q : *(uint32_t*)(void*)q;
+  uint32_t rm, gm, bm, rmax, gmax, bmax;
+  int rs, gs, bs, rrs, grs, brs;
+  if (is16) {
+    rm = 0xf800u, gm = 0x07e0u, bm = 0x001fu, rs = 11, gs = 5, bs = 0, rmax = 31, gmax = 63, bmax = 31;
+    rrs = 32 - 5, grs = 24 - 6, brs = 16 - 5;
+  } else {
+    rm = 0xff0000u, gm = 0x00ff00u, bm = 0x0000ffu, rs = 16, gs = 8, bs = 0, rmax = 255, gmax = 255, bmax = 255;
+    rrs = 32 - 8, grs = 24 - 8, brs = 16 - 8;
+  }
+  uint32_t out;
+  if (r->mode == SAF_BLIT_ADDITIVE) {
+    /* always colorized, by the colour times its alpha; every pixel is written */
+    uint32_t sr = (s1 & 0xff0000u) * A1 + (s2 & 0xff0000u) * A2 + (s3 & 0xff0000u) * A3 + (s4 & 0xff0000u) * A4;
+    uint32_t sg = (s1 & 0x00ff00u) * A1 + (s2 & 0x00ff00u) * A2 + (s3 & 0x00ff00u) * A3 + (s4 & 0x00ff00u) * A4;
+    uint32_t sb = (s1 & 0x0000ffu) * A1 + (s2 & 0x0000ffu) * A2 + (s3 & 0x0000ffu) * A3 + (s4 & 0x0000ffu) * A4;
+    uint32_t ro = min_u(((dest & rm) >> rs) + (((sr >> rrs) * r->cr) >> 8), rmax);
+    uint32_t go = min_u(((dest & gm) >> gs) + ((sg * r->cg) >> (grs + 8)), gmax);
+    uint32_t bo = min_u(((dest & bm) >> bs) + ((sb * r->cb) >> (brs + 8)), bmax);
+    out = ro << rs | go << gs | bo << bs;
+  } else if (r->white && !is16) {
+    /* WRITE_PIXEL_OPTIMIZED */
+    uint32_t oma = 256 - (A1 + A2 + A3 + A4);
+    uint32_t src_b = ((s1 & 0xff00ffu) * A1 + (s2 & 0xff00ffu) * A2 + (s3 & 0xff00ffu) * A3 + (s4 & 0xff00ffu) * A4) &
+                     0xff00ff00u;
+    uint32_t src_b2 =
+        ((s1 & 0xff00u) * A1 + (s2 & 0xff00u) * A2 + (s3 & 0xff00u) * A3 + (s4 & 0xff00u) * A4) & 0xff0000u;
+    out = ((((dest & 0xff00ffu) * oma + src_b) >> 8) & 0xff00ffu) | ((((dest & 0x00ff00u) * oma + src_b2) >> 8) & 0x00ff00u);
+  } else if (r->white) {
+    /* WRITE_PIXEL_OPTIMIZED_565 */
+    uint32_t d = (dest | dest << 16) & 0x07e0f81fu;
+    uint32_t oma = (256 - (A1 + A2 + A3 + A4)) >> 3;
+    uint32_t src_b = ((s1 & 0xff00ffu) * A1 + (s2 & 0xff00ffu) * A2 + (s3 & 0xff00ffu) * A3 + (s4 & 0xff00ffu) * A4) &
+                     0xff00ff00u;
+    src_b = ((((s1 & 0xff00u) * A1 + (s2 & 0xff00u) * A2 + (s3 & 0xff00u) * A3 + (s4 & 0xff00u) * A4) & 0xff0000u) |
+             src_b) >>
+            8;
+    uint32_t s = ((src_b & 0xfc00u) << 11) + (src_b >> 8 & 0xf800u) + (src_b >> 3 & 0x1fu);
+    d = ((d * oma >> 5) & 0x07e0f81fu) + s;
+    out = d | d >> 16;
+  } else {
+    /* the colorized WRITE_PIXEL, by the channels plus one */
+    A1 = (A1 * r->ca) >> 8;
+    A2 = (A2 * r->ca) >> 8;
+    A3 = (A3 * r->ca) >> 8;
+    A4 = (A4 * r->ca) >> 8;
+    uint32_t oma = 256 - (A1 + A2 + A3 + A4);
+    uint32_t sr = (s1 & 0xff0000u) * A1 + (s2 & 0xff0000u) * A2 + (s3 & 0xff0000u) * A3 + (s4 & 0xff0000u) * A4;
+    uint32_t sg = (s1 & 0x00ff00u) * A1 + (s2 & 0x00ff00u) * A2 + (s3 & 0x00ff00u) * A3 + (s4 & 0x00ff00u) * A4;
+    uint32_t sb = (s1 & 0x0000ffu) * A1 + (s2 & 0x0000ffu) * A2 + (s3 & 0x0000ffu) * A3 + (s4 & 0x0000ffu) * A4;
+    out = ((((dest & bm) * oma) >> 8 & bm) + ((((sb >> 8) * r->cb) >> brs) << bs)) |
+          ((((dest & gm) * oma) >> 8 & gm) + ((((sg >> 8) * r->cg) >> grs) << gs)) |
+          ((((dest & rm) * oma) >> 8 & rm) + ((((sr >> 8) * r->cr) >> rrs) << rs));
+  }
+  if (is16) *(uint16_t*)(void*)q = (uint16_t)out;
+  else *(uint32_t*)(void*)q = out;
+}
+
+/* BltRotatedHelper.inc: each destination row of the box, cut to the columns whose source point
+ * has all four of its pixels inside the source rect, then stepped in 16.16. */
+static void rot_draw(const Rot* r, const Dst* d, FRect box, float x, float y, double rot, float cx, float cy) {
+  double c = cos(rot), s = sin(rot);
+  int32_t cosl = to_int(c * 0x10000), sinl = to_int(s * 0x10000);
+  int32_t bx = to_int(box.x), by = to_int(box.y);
+  int32_t right0 = to_int(box.w - 1);
+  int32_t sw = r->sw, sh = r->sh, iw = r->src->w;
+  int bpp = d->kind == SAF_BLIT_SCREEN16 ? 2 : 4;
+  for (int32_t row = 0; (double)row < box.h; row++) {
+    float base_x = (float)bx + 0 - cx - x;
+    float base_y = (float)(by + row) - cy - y;
+    int32_t u = to_int((c * base_x - s * base_y + cx) * 0x10000);
+    int32_t v = to_int((c * base_y + s * base_x + cy) * 0x10000);
+    int32_t left = 0, right = right0;
+    int32_t ui = asr(u, 16), vi = asr(v, 16);
+    if (cosl <= -1) {
+      if (ui < 0) continue;
+      int32_t el = wdiv(wsub(wsub(wmul(sw, 0x10000), 0x27fff), u), cosl);
+      if (el >= left) left = el;
+      int32_t er = wdiv(wsub(0x07fff, u), cosl);
+      if (er < right) right = er;
+    } else if (cosl >= 1) {
+      if (ui >= sw - 1) continue;
+      int32_t el = wdiv(wsub(0x10000, u), cosl);
+      if (el > left) left = el;
+      int32_t er = wdiv(wsub(wsub(wmul(sw, 0x10000), 0x17fff), u), cosl);
+      if (er < right) right = er;
+    } else if (u < 0 || u >= wmul(sw - 1, 0x10000)) {
+      continue;
+    }
+    if (sinl <= -1) {
+      if (vi < 0) continue;
+      int32_t el = wdiv(wsub(wsub(wmul(sh, 0x10000), 0x27fff), v), sinl);
+      if (el > left) left = el;
+      int32_t er = wdiv(wsub(0, v), sinl);
+      if (er < right) right = er;
+    } else if (sinl >= 1) {
+      if (vi >= sh - 1) continue;
+      int32_t el = wdiv(wsub(0x10000, v), sinl);
+      if (el > left) left = el;
+      int32_t er = wdiv(wsub(wsub(wmul(sh, 0x10000), 0x17fff), v), sinl);
+      if (er < right) right = er;
+    } else if (v < 0 || v >= wmul(sh - 1, 0x10000)) {
+      continue;
+    }
+    if (left > right) continue;
+    u = wadd(u, wmul(left, cosl));
+    v = wadd(v, wmul(left, sinl));
+    uint8_t* q = d->px + (ptrdiff_t)(by + row) * d->pitch + (ptrdiff_t)(bx + left) * bpp;
+    for (int32_t col = left; col <= right; col++, q += bpp) {
+      int32_t i = wadd(wadd(r->base, wmul(asr(v, 16), iw)), asr(u, 16));
+      uint32_t uf = ((uint32_t)u & 0xfffeu) + 1, vf = ((uint32_t)v & 0xfffeu) + 1;
+      uint32_t s1 = rot_read(r, i), s2 = rot_read(r, wadd(i, 1));
+      uint32_t s3 = rot_read(r, wadd(i, iw)), s4 = rot_read(r, wadd(i, 1 + iw));
+      int32_t a1 = (int32_t)(((s1 >> 24) * (((0x10000u - uf) * (0x10000u - vf)) >> 16)) >> 16);
+      int32_t a2 = (int32_t)(((s2 >> 24) * ((uf * (0x10000u - vf)) >> 16)) >> 16);
+      int32_t a3 = (int32_t)(((s3 >> 24) * (((0x10000u - uf) * vf) >> 16)) >> 16);
+      int32_t a4 = (int32_t)(((s4 >> 24) * ((uf * vf) >> 16)) >> 16);
+      rot_pixel(r, q, s1, s2, s3, s4, a1, a2, a3, a4);
+      u = wadd(u, cosl);
+      v = wadd(v, sinl);
+    }
+  }
+}
+
+void saf_blit_blit_rotated(const saf_blit_state* st, const saf_blit_dest* dst, const saf_blit_source* src, float x,
+                           float y, double rot, float cx, float cy, const saf_blit_rect* src_rect) {
+  if (!st || !src_ok(src)) return;
+  saf_blit_rect sr = src_rect ? *src_rect : src_whole(src);
+  if (!src_rect_ok(src, &sr)) return;
+  Dst d;
+  saf_blit_rect clip = dst_begin(st, dst, &d);
+  if (empty(clip)) return;
+  /* Graphics::DrawImageRotatedF adds the translation, which 1.3 keeps as floats */
+  x += (float)st->tx;
+  y += (float)st->ty;
+  FRect box;
+  if (!rot_bounds(x, y, sr.w, sr.h, clip, rot, cx, cy, &box)) return;
+  /* the box is inside the clip, which is inside the destination, so every column and row the
+   * helper draws is too */
+  uint32_t color = image_color(st);
+  Rot r;
+  r.src = src;
+  r.sw = sr.w;
+  r.sh = sr.h;
+  r.kind = d.kind;
+  r.mode = st->draw_mode;
+  r.white = color == 0xffffffffu;
+  r.ca = CA(color);
+  if (d.kind == SAF_BLIT_IMAGE32) {
+    /* MemoryImage::BltRotated finds the rect's first row with the rect's width as the stride
+     * where it should use the image's, so a rect not at the top of a wider image is read from
+     * further up the image than it should be. Its blitters step rows by the image's width. */
+    r.base = sr.x + sr.y * sr.w;
+  } else {
+    r.base = sr.x + sr.y * src->w;
+  }
+  if (st->draw_mode == SAF_BLIT_ADDITIVE) {
+    r.cr = CR(color) * r.ca / 255;
+    r.cg = CG(color) * r.ca / 255;
+    r.cb = CB(color) * r.ca / 255;
+  } else if (d.kind == SAF_BLIT_IMAGE32 || !r.white) {
+    r.cr = CR(color) + 1;
+    r.cg = CG(color) + 1;
+    r.cb = CB(color) + 1;
+  } else {
+    r.cr = r.cg = r.cb = 0;
+  }
+  rot_draw(&r, &d, box, x, y, rot, cx, cy);
+}
+
+void saf_blit_blit_f(const saf_blit_state* st, const saf_blit_dest* dst, const saf_blit_source* src, float x, float y,
+                     const saf_blit_rect* src_rect) {
+  /* DDImage::BltF and MemoryImage::BltF are BltRotated at angle 0 about (0, 0) */
+  saf_blit_blit_rotated(st, dst, src, x, y, 0.0, 0.0f, 0.0f, src_rect);
 }

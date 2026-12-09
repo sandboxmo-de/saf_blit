@@ -158,6 +158,30 @@ void saf_blit_stretch(const saf_blit_state* st, const saf_blit_dest* dst, const 
 void saf_blit_nine_slice(const saf_blit_state* st, const saf_blit_dest* dst, const saf_blit_source* src,
                          const saf_blit_rect* src_rect, const saf_blit_rect* dst_rect);
 
+/* ---- rotated and sub-pixel draws ---------------------------------------------------------- */
+
+/* These follow 1.3's floating point setup, so unlike the calls above they use float and double
+ * arithmetic and the C library's cos and sin. They give 1.3's pixels when float and double
+ * operations round to their own precision at every step (SSE2, ARM and most other targets) and
+ * the compiler doesn't fuse multiplies and adds; DIFFERENCES.md says where an x87 build of 1.3
+ * can come out differently. */
+
+/* Graphics::DrawImageRotatedF: src_rect drawn with its top-left at (x, y), turned by rot radians
+ * about (cx, cy), measured from that top-left. A positive angle turns counter-clockwise on the
+ * screen. Every pixel is filtered from the four nearest source pixels, and is drawn only where
+ * 1.3's bounds put all four inside the source rect, which leaves out the rect's outermost
+ * pixels on some sides even at angle 0. 1.3's other overloads pick
+ * the centre: DrawImageRotated(x, y, rot, rect) uses (w / 2, h / 2) in whole numbers, and
+ * DrawImageRotatedF(x, y, rot, rect) uses (w / 2.0f, h / 2.0f), w and h being the source
+ * rect's (or the image's when there's no rect). A SAF_BLIT_IMAGE32 destination takes
+ * MemoryImage::BltRotated's arithmetic, the others DDImage's. */
+void saf_blit_blit_rotated(const saf_blit_state* st, const saf_blit_dest* dst, const saf_blit_source* src, float x,
+                           float y, double rot, float cx, float cy, const saf_blit_rect* src_rect);
+/* Graphics::DrawImageF: src_rect with its top-left at (x, y), which needn't be whole numbers.
+ * In 1.3 this is the rotated draw at angle 0, filtered the same way. */
+void saf_blit_blit_f(const saf_blit_state* st, const saf_blit_dest* dst, const saf_blit_source* src, float x, float y,
+                     const saf_blit_rect* src_rect);
+
 #ifdef __cplusplus
 }
 #endif
