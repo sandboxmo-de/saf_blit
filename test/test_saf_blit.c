@@ -509,8 +509,68 @@ static void test_rotated(void) {
   saf_blit_source s = sprite(3, 3, px);
   surface(&sa, 4, 4, SAF_BLIT_SCREEN32, 0);
   saf_blit_state_init(&st, &sa.d);
+  modes_13(&st);
   saf_blit_blit_f(&st, &sa.d, &s, 1.0f, 1.0f, NULL);
   CHECK(count_not(&sa, 0) == 2 && at(&sa, 2, 1) == 0x003f4f5fu && at(&sa, 2, 2) == 0x00cedeeeu);
+
+  /* With the default modes a whole-number position draws every pixel, as saf_blit_blit does. */
+  surface(&sa, 4, 4, SAF_BLIT_SCREEN32, 0);
+  surface(&sb, 4, 4, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  saf_blit_blit_f(&st, &sa.d, &s, 1.0f, 1.0f, NULL);
+  saf_blit_blit(&st, &sb.d, &s, 1, 1, NULL);
+  CHECK(count_not(&sa, 0) == 9 && memcmp(sa.px32, sb.px32, 16 * sizeof sa.px32[0]) == 0);
+
+  /* A rect below the top of a wider image, into an image with alpha. 1.3 finds its first row with
+   * the rect's width as the stride and reads transparent pixels above it, so nothing draws; the
+   * default reads the rect. */
+  {
+    uint32_t big[8 * 8];
+    for (int i = 0; i < 64; i++) big[i] = 0;
+    for (int yy = 2; yy < 5; yy++)
+      for (int xx = 2; xx < 5; xx++) big[yy * 8 + xx] = 0xffff0000u;
+    saf_blit_source sbig = sprite(8, 8, big);
+    saf_blit_rect r = R(2, 2, 3, 3);
+    surface(&sa, 8, 8, SAF_BLIT_IMAGE32, 0);
+    saf_blit_state_init(&st, &sa.d);
+    modes_13(&st);
+    saf_blit_blit_f(&st, &sa.d, &sbig, 1.0f, 1.0f, &r);
+    CHECK(count_not(&sa, 0) == 0);
+    surface(&sa, 8, 8, SAF_BLIT_IMAGE32, 0);
+    saf_blit_state_init(&st, &sa.d);
+    saf_blit_blit_f(&st, &sa.d, &sbig, 1.0f, 1.0f, &r);
+    surface(&sb, 8, 8, SAF_BLIT_IMAGE32, 0);
+    saf_blit_blit(&st, &sb.d, &sbig, 1, 1, &r);
+    CHECK(count_not(&sa, 0) == 9 && memcmp(sa.px32, sb.px32, 64 * sizeof sa.px32[0]) == 0);
+    /* the rotated draw reads the same rows by default */
+    surface(&sa, 8, 8, SAF_BLIT_IMAGE32, 0);
+    saf_blit_blit_rotated(&st, &sa.d, &sbig, 2.0f, 2.0f, 0.3, 1.5f, 1.5f, &r);
+    int red = 0;
+    for (int i = 0; i < 64; i++) red += (sa.px32[i] & 0x00ff0000u) != 0;
+    CHECK(red > 0);
+  }
+
+  /* Half a pixel across: an opaque 2 by 1 white sprite covers three columns, the outer two at
+   * half alpha and the middle one fully, all three the same color. */
+  {
+    static const uint32_t two[2] = {0xffffffffu, 0xffffffffu};
+    saf_blit_source s2 = sprite(2, 1, two);
+    surface(&sa, 6, 3, SAF_BLIT_IMAGE32, 0);
+    saf_blit_state_init(&st, &sa.d);
+    saf_blit_blit_f(&st, &sa.d, &s2, 1.5f, 1.0f, NULL);
+    CHECK(count_not(&sa, 0) == 3);
+    CHECK((at(&sa, 1, 1) >> 24) == 128 && (at(&sa, 2, 1) >> 24) == 255 && (at(&sa, 3, 1) >> 24) == 128);
+    CHECK((at(&sa, 1, 1) & 0xffffffu) == (at(&sa, 2, 1) & 0xffffffu) &&
+          (at(&sa, 3, 1) & 0xffffffu) == (at(&sa, 2, 1) & 0xffffffu));
+    /* the translation applies, and the clip holds; the clip is given in translated coordinates,
+     * so it ends at x = 3 on the destination */
+    surface(&sa, 6, 3, SAF_BLIT_IMAGE32, 0);
+    saf_blit_translate(&st, 1, 0);
+    saf_blit_rect c = R(0, 0, 2, 3);
+    saf_blit_clip(&st, &c);
+    saf_blit_blit_f(&st, &sa.d, &s2, 0.5f, 1.0f, NULL);
+    CHECK(count_not(&sa, 0) == 2 && (at(&sa, 1, 1) >> 24) == 128 && (at(&sa, 2, 1) >> 24) == 255);
+  }
   /* bad input draws nothing */
   surface(&sa, 4, 4, SAF_BLIT_SCREEN32, 0);
   saf_blit_blit_rotated(&st, &sa.d, NULL, 0, 0, 0.5, 1, 1, NULL);
@@ -734,6 +794,16 @@ static const char* shipped_outside_modes(const GoldenScene* scene, int v, int k)
   return NULL;
 }
 
+/* Why saf_blit's default modes draw an xform case differently from 1.3 on purpose, or NULL.
+ * With SAF_BLIT_FILTER_PREMUL a sub-pixel blit draws every source pixel, and a rotated rect into
+ * an image with alpha is read from the image's own rows. */
+static const char* default_outside_13(const GoldenSet* set, const char* name, int k) {
+  if (!set->xform || set->filter != SAF_BLIT_FILTER_PREMUL) return NULL;
+  if (strncmp(name, "sub-pixel blits", 15) == 0) return "the default sub-pixel blit";
+  if (strcmp(name, "rotated source rects") == 0 && k == GOLDEN_IMAGE32) return "the default rotated rect stride";
+  return NULL;
+}
+
 /* One golden file. */
 static void test_goldens(const GoldenSet* set) {
   const char* path = set->path;
@@ -768,7 +838,8 @@ static void test_goldens(const GoldenSet* set) {
     const char* why2 = NULL;
     for (int v = 0; v < GOLDEN_VARIANTS; v++) {
       for (int k = 0; k < GOLDEN_KINDS; k++, p += case_bytes) {
-        const char* outside = !xform && set->shipped_code ? shipped_outside_modes(&golden_scenes[s], v, k) : NULL;
+        const char* outside = !xform && set->shipped_code ? shipped_outside_modes(&golden_scenes[s], v, k)
+                                                          : default_outside_13(set, name, k);
         int known_diff = scene_known || outside;
         if (outside && !why) why = outside;
         else if (outside && outside != why) why2 = outside;
@@ -830,7 +901,8 @@ static const GoldenSet golden_sets[] = {
      SAF_BLIT_FILTER_SHIPPED, SAF_BLIT_SAMPLE_SHIPPED, 1},
     {SAF_BLIT_GOLDEN_DIR "/default_blit.bin", "the defaults' reference", 0, SAF_BLIT_ARITH_SHIPPED,
      SAF_BLIT_FILTER_PREMUL, SAF_BLIT_SAMPLE_CENTER, 1},
-    /* the rotated, matrix and triangle draws don't depend on the modes */
+    /* the rotated, matrix and triangle draws don't depend on the modes, except as
+     * default_outside_13 says */
     {SAF_BLIT_GOLDEN_DIR "/saf13_xform.bin", "1.3, with the default modes", 1, SAF_BLIT_ARITH_SHIPPED,
      SAF_BLIT_FILTER_PREMUL, SAF_BLIT_SAMPLE_CENTER, 0},
 };

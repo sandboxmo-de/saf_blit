@@ -118,6 +118,7 @@ enum {
  *   - SAF_BLIT_FILTER_PREMUL weights each pixel's color by its alpha while averaging and divides
  *     the alpha back out when it stores the result, so transparent pixels add no color and alpha
  *     is applied once. No PopCap framework does this; it's saf_blit's own, and the default.
+ *     It also changes saf_blit_blit_f and saf_blit_blit_rotated; see those.
  *   - SAF_BLIT_FILTER_SHIPPED is the shipped framework's: color and alpha are averaged on their
  *     own, so color bleeds in from transparent pixels at the edges, and alpha is applied once.
  *   - SAF_BLIT_FILTER_13 is 1.3's: the same averages, but the stored color is multiplied by the
@@ -236,11 +237,20 @@ void saf_blit_nine_slice(const saf_blit_state* st, const saf_blit_dest* dst, con
  * DrawImageRotated(x, y, rot, rect) uses (w / 2, h / 2) in whole numbers, and
  * DrawImageRotatedF(x, y, rot, rect) uses (w / 2.0f, h / 2.0f), w and h being the source
  * rect's (or the image's when there's no rect). A SAF_BLIT_IMAGE32 destination takes
- * MemoryImage::BltRotated's arithmetic, the others DDImage's. */
+ * MemoryImage::BltRotated's arithmetic, the others DDImage's. MemoryImage::BltRotated finds a
+ * source rect's first row with the rect's width as the stride, so a rect below the top of a
+ * wider image reads the wrong rows; with SAF_BLIT_FILTER_PREMUL, the default, it uses the
+ * image's width. */
 void saf_blit_blit_rotated(const saf_blit_state* st, const saf_blit_dest* dst, const saf_blit_source* src, float x,
                            float y, double rot, float cx, float cy, const saf_blit_rect* src_rect);
 /* Graphics::DrawImageF: src_rect with its top-left at (x, y), which needn't be whole numbers.
- * In 1.3 this is the rotated draw at angle 0, filtered the same way. */
+ * In 1.3 this is the rotated draw at angle 0, filtered the same way, which leaves out the first
+ * and last columns and the last row, and which into a SAF_BLIT_IMAGE32 destination reads a rect
+ * that isn't at the top of the image from the wrong rows. With SAF_BLIT_FILTER_PREMUL, the
+ * default, a whole-number position draws exactly as saf_blit_blit does, and any other position
+ * blends each destination pixel from the source pixels it overlaps, premultiplied, with the
+ * pixels outside the rect counting as transparent, so every source pixel shows. The other
+ * filter modes keep 1.3's draw. */
 void saf_blit_blit_f(const saf_blit_state* st, const saf_blit_dest* dst, const saf_blit_source* src, float x, float y,
                      const saf_blit_rect* src_rect);
 

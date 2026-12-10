@@ -82,6 +82,25 @@ The three share the filter, which sets up its factors in doubles, as both framew
   (src - 1) / (dst - 1). The shipped framework divides by zero there, which only a clipped
   enlarge can reach. Every mode takes 1.3's guard.
 
+`SAF_BLIT_FILTER_PREMUL` also changes two of 1.3's float-positioned draws, where 1.3 loses or
+misreads pixels:
+
+- `Graphics::DrawImageF` (`saf_blit_blit_f`). 1.3 draws it as a rotated blit at angle 0, whose
+  bounds leave out the first and last columns and the last row, so a 3 by 3 image at a whole
+  position shows two pixels. In the default mode a whole position draws exactly as
+  `saf_blit_blit`, and any other position blends each destination pixel from the up to four
+  source pixels it overlaps, by area and premultiplied, with pixels outside the rect counting as
+  transparent. Every source pixel shows, and the edges fade over one pixel.
+- `MemoryImage::BltRotated`, which `DrawImageRotated` and `DrawImageF` use for an image with
+  alpha, finds the source rect's first row with the rect's width as the stride instead of the
+  image's (`MemoryImage.cpp`, `aSrcBits = ... + theSrcRect.mY * theSrcRect.mWidth`). A rect
+  below the top of a wider image, a glyph in a font atlas or a cel in a sprite sheet, is read
+  from rows higher up, often transparent ones. The default mode reads the rect's own rows.
+
+The 1.3 and shipped filter modes keep 1.3's draws. The test compares 1.3's xform goldens with the
+default modes too, and counts the "sub-pixel blits" scenes and the image-with-alpha cases of
+"rotated source rects" as known differences there.
+
 In Insaniquarium the filtered stretch shows in one place, going by the decomp's sources: the 40
 by 40 pet icons built at load (`WinFishApp.cpp`), each a 60 by 60 grid sprite shrunk with fast
 stretch off, which `PetDialog` shows. Its other stretches set fast stretch to

@@ -1757,10 +1757,11 @@ void saf_blit_blit_rotated(const saf_blit_state* st, const saf_blit_dest* dst, c
   r.mode = st->draw_mode;
   r.white = color == 0xffffffffu;
   r.ca = CA(color);
-  if (d.kind == SAF_BLIT_IMAGE32) {
+  if (d.kind == SAF_BLIT_IMAGE32 && st->filter != SAF_BLIT_FILTER_PREMUL) {
     /* MemoryImage::BltRotated finds the rect's first row with the rect's width as the stride
      * where it should use the image's, so a rect not at the top of a wider image is read from
-     * further up the image than it should be. Its blitters step rows by the image's width. */
+     * further up the image than it should be. Its blitters step rows by the image's width.
+     * SAF_BLIT_FILTER_PREMUL, the default, uses the image's width. */
     r.base = sr.x + sr.y * sr.w;
   } else {
     r.base = sr.x + sr.y * src->w;
@@ -1779,8 +1780,75 @@ void saf_blit_blit_rotated(const saf_blit_state* st, const saf_blit_dest* dst, c
   rot_draw(&r, &d, box, x, y, rot, cx, cy);
 }
 
+/* saf_blit_blit_f with SAF_BLIT_FILTER_PREMUL at a position that isn't whole: each destination
+ * pixel blends the four source pixels it overlaps, weighted by how much of it each covers, with
+ * the color weighted by alpha. Pixels outside the source rect count as transparent, so the edges
+ * fade out over one pixel instead of being dropped. ox and oy are the whole parts of the
+ * position, translation included; wx and wy are the fractional parts in 256ths. */
+static void blit_f_filtered(const saf_blit_state* st, const Dst* d, const saf_blit_source* src, saf_blit_rect sr,
+                            saf_blit_rect clip, int32_t ox, int32_t oy, uint32_t wx, uint32_t wy) {
+  /* the image covers sr.w + 1 columns and sr.h + 1 rows, less one each way when that fraction is 0 */
+  saf_blit_rect out = isect(rect(ox, oy, sr.w + (wx != 0), sr.h + (wy != 0)), clip);
+  if (empty(out)) return;
+  BlitOp op;
+  op_init(&op, d->kind, st->draw_mode, image_color(st), src, st->arith);
+  /* destination column k (counted from ox) takes source column k - 1 at weight wx and column k
+   * at 256 - wx; rows the same */
+  const uint32_t wcol[2] = {wx, 256 - wx}, wrow[2] = {wy, 256 - wy};
+  for (int32_t y = out.y; y < out.y + out.h; y++) {
+    int32_t j = y - oy;
+    for (int32_t x = out.x; x < out.x + out.w; x++) {
+      int32_t k = x - ox;
+      uint64_t sa = 0, sr8 = 0, sg = 0, sb = 0;
+      for (int dy = 0; dy < 2; dy++) {
+        int32_t sy = j - 1 + dy;
+        if (sy < 0 || sy >= sr.h || wrow[dy] == 0) continue;
+        for (int dx = 0; dx < 2; dx++) {
+          int32_t sx = k - 1 + dx;
+          if (sx < 0 || sx >= sr.w || wcol[dx] == 0) continue;
+          uint32_t p = src_pixel(src, sr.x + sx, sr.y + sy);
+          uint64_t w = (uint64_t)wcol[dx] * wrow[dy] * (p >> 24);
+          sa += w;
+          sr8 += w * ((p >> 16) & 0xff);
+          sg += w * ((p >> 8) & 0xff);
+          sb += w * (p & 0xff);
+        }
+      }
+      uint32_t a = (uint32_t)((sa + 32768) >> 16);
+      if (a == 0) continue;
+      uint32_t px = a << 24 | (uint32_t)((sr8 + sa / 2) / sa) << 16 | (uint32_t)((sg + sa / 2) / sa) << 8 |
+                    (uint32_t)((sb + sa / 2) / sa);
+      if (d->kind == SAF_BLIT_SCREEN16) span_screen16(&op, row16(d, y) + x, &px, 1);
+      else if (d->kind == SAF_BLIT_SCREEN32) span_screen32(&op, row32(d, y) + x, &px, 1);
+      else span_image32(&op, row32(d, y) + x, &px, 1);
+    }
+  }
+}
+
 void saf_blit_blit_f(const saf_blit_state* st, const saf_blit_dest* dst, const saf_blit_source* src, float x, float y,
                      const saf_blit_rect* src_rect) {
+  if (st && st->filter == SAF_BLIT_FILTER_PREMUL) {
+    if (!src_ok(src)) return;
+    saf_blit_rect sr = src_rect ? *src_rect : src_whole(src);
+    if (!src_rect_ok(src, &sr) || sr.w <= 0 || sr.h <= 0) return;
+    /* anything this far out is off every destination, and a NaN fails the test too */
+    if (!(fabsf(x) < 1e7f && fabsf(y) < 1e7f)) return;
+    double fx = floor((double)x), fy = floor((double)y);
+    uint32_t wx = (uint32_t)to_int(((double)x - fx) * 256 + 0.5), wy = (uint32_t)to_int(((double)y - fy) * 256 + 0.5);
+    int32_t ox = (int32_t)fx, oy = (int32_t)fy;
+    /* a fraction that rounds up to a whole pixel moves the image one pixel on */
+    if (wx == 256) wx = 0, ox++;
+    if (wy == 256) wy = 0, oy++;
+    if (wx == 0 && wy == 0) {
+      saf_blit_blit(st, dst, src, ox, oy, &sr);
+      return;
+    }
+    Dst d;
+    saf_blit_rect clip = dst_begin(st, dst, &d);
+    if (empty(clip)) return;
+    blit_f_filtered(st, &d, src, sr, clip, ox + st->tx, oy + st->ty, wx, wy);
+    return;
+  }
   /* DDImage::BltF and MemoryImage::BltF are BltRotated at angle 0 about (0, 0) */
   saf_blit_blit_rotated(st, dst, src, x, y, 0.0, 0.0f, 0.0f, src_rect);
 }
