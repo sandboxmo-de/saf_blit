@@ -1,6 +1,7 @@
-// Draws the cases in test/golden_cases.h and test/golden_xform_cases.h with SexyAppFramework
-// 1.3's own drawing code and writes the resulting pixels, for test_saf_blit.c to compare saf_blit
-// against.
+// Draws the cases in test/golden_cases.h and test/golden_xform_cases.h with SexyAppFramework's
+// own drawing code and writes the resulting pixels, for test_saf_blit.c to compare saf_blit
+// against. It's built once per framework version (SAF_VERSION): 1.3 from the SDK drop, and
+// 0x000610, the framework Insaniquarium shipped with, from a version-guarded tree.
 //
 // Adapted from the Sandbox core's tools/popcap_goldens/host.cpp at commit c3e29f6, keeping only
 // the blit goldens (the Sandbox's copy also draws text and real art).
@@ -35,6 +36,27 @@ using namespace Sexy;
 #if SAF_VERSION >= 0x013000
 #include "SWTri.h"
 #endif
+
+// For extract.py's "premultiplied" change, which has the filtered stretch call these: the
+// color is weighted by alpha as each pixel is read, rounded, and divided back out of the sums
+// before they're stored, clamped to 255.
+static inline ulong GoldenPremultiply(ulong p) {
+  ulong a = p >> 24;
+  ulong b = ((p & 0xff) * a + 127) / 255, g = ((p >> 8 & 0xff) * a + 127) / 255, r = ((p >> 16 & 0xff) * a + 127) / 255;
+  return a << 24 | r << 16 | g << 8 | b;
+}
+
+static inline int golden_divide_out(int c, int a) {
+  int v = (c * 255 + a / 2) / a;
+  return v > 255 ? 255 : v;
+}
+
+static inline void GoldenDivideOut(int& b, int& g, int& r, int a) {
+  if (a == 0) return;
+  b = golden_divide_out(b, a);
+  g = golden_divide_out(g, a);
+  r = golden_divide_out(r, a);
+}
 
 #include "Color.cpp"
 #include "Image.cpp"
@@ -101,10 +123,6 @@ void MemoryImage::Delete3DBuffers() {}
 void MemoryImage::DeleteExtraBuffers() {}
 void MemoryImage::Clear() { unreachable("MemoryImage::Clear"); }
 void MemoryImage::ClearRect(const Rect&) { unreachable("MemoryImage::ClearRect"); }
-void MemoryImage::BltF(Image*, float, float, const Rect&, const Rect&, const Color&, int) { unreachable("BltF"); }
-void MemoryImage::BltRotated(Image*, float, float, const Rect&, const Rect&, const Color&, int, double, int, int) {
-  unreachable("BltRotated");
-}
 bool MemoryImage::Palletize() { return false; }
 
 DDImage::~DDImage() { delete mSurface; }
@@ -113,10 +131,6 @@ void DDImage::RehupFirstPixelTrans() {}
 void DDImage::SetSurface(LPDIRECTDRAWSURFACE) { unreachable("SetSurface"); }
 void DDImage::Create(int, int) { unreachable("DDImage::Create"); }
 bool DDImage::PolyFill3D(const Point[], int, const Rect*, const Color&, int, int, int) { return false; }
-void DDImage::BltF(Image*, float, float, const Rect&, const Rect&, const Color&, int) { unreachable("BltF"); }
-void DDImage::BltRotated(Image*, float, float, const Rect&, const Rect&, const Color&, int, double, int, int) {
-  unreachable("BltRotated");
-}
 bool DDImage::Palletize() { return false; }
 void DDImage::DeleteExtraBuffers() {}
 #endif

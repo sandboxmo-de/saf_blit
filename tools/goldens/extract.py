@@ -3,11 +3,17 @@
 into a build folder outside the repo's tracked files, so host.cpp can compile them against its
 shims.
 
-    extract.py [-D NAME=VALUE | -U NAME ...] <SexyAppFramework dir> <build dir>
+    extract.py [-D NAME=VALUE | -U NAME ...] [--change NAME ...] <SexyAppFramework dir> <build dir>
 
 The folder is the 1.3 SDK drop, or a version-guarded tree, in which case -D SAF_VERSION=0x000610
 (say) picks one version: every file is run through unifdef with the given -D and -U options
 before anything is taken from it.
+
+--change applies one of the changes in CHANGES to the copied files, for goldens of saf_blit's own
+modes, which no framework draws: "premultiplied" makes the filtered stretch weight color by alpha
+while it averages, and "center" makes the fast stretch sample the middle of each step. Each
+change is written for the shipped framework's text (SAF_VERSION 0x000610) and stops the script
+if that text isn't there.
 
 Nothing here is PopCap's: this script only knows the names of the functions to take. What it
 writes goes in the build folder, which git ignores.
@@ -63,6 +69,8 @@ FUNCTIONS = [
     ("Graphics.cpp", "?void Graphics::DrawImageRotatedF(Image* theImage, float theX, float theY, double theRot, const Rect *theSrcRect)"),
     ("Graphics.cpp", "?void Graphics::DrawImageRotated(Image* theImage, int theX, int theY, double theRot, int theRotCenterX, int theRotCenterY, const Rect *theSrcRect)"),
     ("Graphics.cpp", "?void Graphics::DrawImageRotatedF(Image* theImage, float theX, float theY, double theRot, float theRotCenterX, float theRotCenterY, const Rect *theSrcRect)"),
+    # the shipped framework's form of the one above, with a whole-number center
+    ("Graphics.cpp", "?void Graphics::DrawImageRotatedF(Image* theImage, float theX, float theY, double theRot, int theRotCenterX, int theRotCenterY, const Rect *theSrcRect)"),
     ("Graphics.cpp", "?void Graphics::DrawImageMatrix(Image* theImage, const SexyMatrix3 &theMatrix, float x, float y)"),
     ("Graphics.cpp", "?void Graphics::DrawImageMatrix(Image* theImage, const SexyMatrix3 &theMatrix, const Rect &theSrcRect, float x, float y)"),
     ("Graphics.cpp", "?void Graphics::DrawTriangleTex("),
@@ -151,6 +159,41 @@ def for_this_host(name, lines):
         line = line.replace("_asm nop;", ";")
         out.append(line)
     return out
+
+
+# The color the filtered stretch reads is premultiplied as it's read, and the alpha is divided
+# back out before the last loop stores it. host.cpp defines the two helpers.
+PREMULTIPLIED = [
+    ("MI_SlowStretchBlt.inc", r"= READ_COLOR\((s1|s\+\+|s)\);", r"= GoldenPremultiply(READ_COLOR(\1));", 4),
+    ("MI_SlowStretchBlt.inc", r"(\n([ \t]*)int a = \(\*p\+\+\) >> 16;\r?\n)",
+     r"\1\2GoldenDivideOut(b, g, r, a);\n", 1),
+]
+# The shipped walk steps before it reads, so it starts half a step back to read the middle of
+# each step; the rows start half a step on.
+CENTER = [
+    (name, pattern, repl, count)
+    for name in ("DDI_FastStretch.inc", "DDI_FastStretch_Additive.inc")
+    for pattern, repl, count in [
+        (r"int aFPSrcX = theSrcRect\.mX \* 0x10000;",
+         "int aFPSrcX = (int) (theSrcRect.mX * 0x10000) - anAddX + anAddX / 2;", 4),
+        (r"(int anAddY = \(theSrcRect\.mHeight \* 0x10000\) / theDestRect\.mHeight;)",
+         r"\1 aFPSrcY += anAddY / 2;", 1),
+    ]
+]
+CHANGES = {"premultiplied": PREMULTIPLIED, "center": CENTER}
+
+
+def change(build, edits):
+    """Applies (file, pattern, replacement, expected count) edits to the copies in build."""
+    for name, pattern, repl, count in edits:
+        path = os.path.join(build, name)
+        with open(path, encoding="latin-1") as f:
+            text = f.read()
+        text, n = re.subn(pattern, repl, text)
+        if n != count:
+            sys.exit(f"extract.py: {name}: {pattern!r} matched {n} times, not {count}")
+        with open(path, "w", encoding="latin-1") as f:
+            f.write(text)
 
 
 def strip_for_braces(line, in_block):
@@ -245,8 +288,14 @@ def read(path, defines):
 def main():
     args = sys.argv[1:]
     defines = []
-    while len(args) >= 2 and args[0] in ("-D", "-U"):
-        defines.append(args[0] + args[1])
+    changes = []
+    while len(args) >= 2 and args[0] in ("-D", "-U", "--change"):
+        if args[0] == "--change":
+            if args[1] not in CHANGES:
+                sys.exit(f"extract.py: no change named {args[1]!r}")
+            changes.append(args[1])
+        else:
+            defines.append(args[0] + args[1])
         args = args[2:]
     if len(args) != 2:
         sys.exit(__doc__)
@@ -259,6 +308,8 @@ def main():
     for n in names:
         with open(os.path.join(build, n), "w", encoding="latin-1") as f:
             f.writelines(for_this_host(n, read(os.path.join(sdk, n), defines)))
+    for c in changes:
+        change(build, CHANGES[c])
     cache = {}
     body = ["// Taken from %s by extract.py%s, for the golden host only.\n" %
             (sdk, " with " + " ".join(defines) if defines else "")]

@@ -1,0 +1,6 @@
+# Functions the sanitized golden host builds without ASan checks (clang's -fsanitize-ignorelist).
+#
+# The filtered stretch's enlarge branch (MI_SlowStretchBlt.inc) fills two columns past the
+# destination's width, and reading for them goes past the end of the source image. Those
+# columns are never stored, so the pixels don't depend on what's read there.
+fun:*SlowStretchBlt*
