@@ -44,7 +44,6 @@ if(BUILD_TESTING)
   target_link_libraries(test_saf_blit PRIVATE saf_blit)
   target_compile_options(test_saf_blit PRIVATE ${SAF_BLIT_WARNINGS})
   target_compile_definitions(test_saf_blit PRIVATE
-    SAF_BLIT_GOLDENS="${CMAKE_CURRENT_SOURCE_DIR}/testdata/goldens/saf13_blit.bin"
-    SAF_BLIT_XFORM_GOLDENS="${CMAKE_CURRENT_SOURCE_DIR}/testdata/goldens/saf13_xform.bin")
+    SAF_BLIT_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/testdata/goldens")
   add_test(NAME saf_blit COMMAND test_saf_blit)
 endif()

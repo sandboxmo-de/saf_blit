@@ -4,11 +4,127 @@ saf_blit is meant to give the same pixels as 1.3's software path in 2D mode. Tha
 against 1.3's own code: `tools/goldens/make_goldens.sh` builds the 1.3 drawing functions from the
 user's SDK against small shims, draws the cases in `test/golden_cases.h`, and `test_saf_blit`
 compares saf_blit's pixels with those. Every case that isn't marked as a known difference matches
-bit for bit, on a 32-bit display, a 565 display and an image with alpha.
+bit for bit, on a 32-bit display, a 565 display and an image with alpha, when saf_blit is set to
+1.3's modes (below).
 
 This page lists what saf_blit does differently, either on purpose or because 1.3's behaviour
 there can't be pinned down, and what it doesn't do at all. It's adapted from the Sandbox core's
 `docs/2d_differences.md`, which covers the same blitter.
+
+## Modes, and why the defaults aren't 1.3's
+
+Three things are drawn differently by 1.3 and by the framework Insaniquarium shipped with
+(PopCap's state of 2004-08, `SAF_VERSION` 0x000610 in the decomp's framework tree), and a fourth
+is drawn by neither the way the user wants it. Each one is a field of `saf_blit_state`, and each
+can be set to 1.3's behaviour. The user chose the defaults on 2026-12-09, and they are not 1.3's,
+so a caller that wants 1.3's pixels sets all three fields to their `_13` values.
+
+| Field | Default | Other values |
+|---|---|---|
+| `arith` | `SAF_BLIT_ARITH_SHIPPED` | `SAF_BLIT_ARITH_13` |
+| `filter` | `SAF_BLIT_FILTER_PREMUL` | `SAF_BLIT_FILTER_SHIPPED`, `SAF_BLIT_FILTER_13` |
+| `sample` | `SAF_BLIT_SAMPLE_CENTER` | `SAF_BLIT_SAMPLE_SHIPPED`, `SAF_BLIT_SAMPLE_13` |
+
+**Arithmetic (`arith`).** Two kinds of draw round differently in the two frameworks.
+
+- 32-bit fills (`DDImage::NormalFillRect`), and the polygons and level or upright lines drawn
+  through it. The shipped framework adds each channel's mask as the round term of an opaque
+  fill, so 255 stays 255, and rounds a translucent fill's color with 0x80 and its destination
+  term with the mask. 1.3 has no round term for the opaque fill, so every nonzero channel comes
+  out one step dark (white is drawn as 0xfefefe), and rounds the translucent one with 0x7f and
+  nothing. `MemoryImage::FillRect`, the fill into an image with alpha, blends red and blue in
+  one word in 1.3 and each channel on its own in the shipped framework, which truncates
+  differently. The 565 fill is the same in both.
+- Alpha blits. 1.3's `DDI_AlphaBlt.inc` and `MI_NormalBlt.inc` have
+  `OPTIMIZE_SOFTWARE_DRAWING` short cuts that the shipped framework doesn't have. On a 565
+  display, an alpha blit with no color, or with a grey one, blends green and red-blue as two
+  halves of one word (mask 0x7E0F81F) with the alpha, and a grey color, cut to 5 bits. Into an
+  image with alpha, the same two cases blend red and blue as one word and truncate in another
+  order. The shipped framework blends every one of these through its general path, a channel at
+  a time with full 8-bit factors. On a 32-bit display the short cuts give the same pixels as
+  the general path, so there's nothing to choose.
+
+`SAF_BLIT_ARITH_SHIPPED` follows the shipped framework, `SAF_BLIT_ARITH_13` follows 1.3.
+
+**The filtered stretch (`filter`).** With fast stretch off, `Graphics::DrawImage` with a
+destination rect goes through `MemoryImage::SlowStretchBlt`, which averages the pixels each
+destination pixel covers when shrinking and blends between neighbors when enlarging. On a
+display, `DDImage::StretchBlt` filters into a new, empty image the size of the destination and
+blits that with the color and draw mode; into an image with alpha, `MemoryImage::StretchBlt`
+filters straight into it and ignores both. Mirrored stretches always take the fast stretch.
+Both frameworks average color and alpha separately, so a transparent pixel's color bleeds into
+its opaque neighbors. They differ in how the result is stored:
+
+- `SAF_BLIT_FILTER_13`: 1.3 stores the averaged color multiplied by the averaged alpha. The blit
+  onto a display multiplies by alpha again, so alpha is applied twice and translucent edges
+  come out dark.
+- `SAF_BLIT_FILTER_SHIPPED`: the shipped framework stores the color weighted by its share of
+  the destination's new alpha (`a = 255 * a / (a + dest alpha)`), which in the empty image is
+  the color itself, so alpha is applied once. Into an image that already has opaque pixels the
+  same formula gives the stretched pixels only half their weight, which is what the shipped
+  framework does.
+- `SAF_BLIT_FILTER_PREMUL`, the default, is saf_blit's own; no PopCap framework draws it. Each
+  pixel's color is weighted by its alpha as it's read (`(c * a + 127) / 255`), the weighted
+  sums are filtered exactly as the shipped framework filters, and the alpha is divided back out
+  (`(c * 255 + a / 2) / a`, at most 255) before the shipped framework's store. Transparent
+  pixels add no color, and alpha is applied once. Its reference is the Sandbox core's
+  `tools/popcap_goldens/filtered_stretch.py` at commit 31eb703 with `premultiplied=True`.
+
+The three share the filter, which sets up its factors in doubles, as both frameworks do
+(see "Floating point" below). Two corners of the code behave differently here:
+
+- The enlarge branch reads one pixel to the right of each source pixel it blends, and at the
+  right edge of the image that's the first pixel of the next row, as in the frameworks, which
+  read their bits as one block. A read past the end of the source reads 0; the frameworks read
+  whatever memory follows. In both cases the pixel's weight is 0 or within a rounding error of
+  it.
+- 1.3 guards an enlarge one pixel wide by using src / dst as the step instead of
+  (src - 1) / (dst - 1). The shipped framework divides by zero there, which only a clipped
+  enlarge can reach. Every mode takes 1.3's guard.
+
+In Insaniquarium the filtered stretch shows in one place, going by the decomp's sources: the 40
+by 40 pet icons built at load (`WinFishApp.cpp`), each a 60 by 60 grid sprite shrunk with fast
+stretch off, which `PetDialog` shows. Its other stretches set fast stretch to
+`!Is3DAccelerated()`, so in software mode they're nearest-pixel.
+
+**Where the fast stretch samples (`sample`).** Both frameworks walk the source in 16.16 fixed
+point from the source rect's left and top edges, stepping by source size * 0x10000 /
+destination size (`DDI_FastStretch.inc`).
+
+- `SAF_BLIT_SAMPLE_13`: 1.3 reads, then steps, so destination pixel x reads source pixel
+  (x * step) >> 16, and the same down the rows.
+- `SAF_BLIT_SAMPLE_SHIPPED`: the shipped framework steps, then reads, along a row, so it reads
+  ((x + 1) * step) >> 16; rows read as 1.3's do. When the step divides the source width exactly,
+  the last read in each row is one past the source rect: the next cel, or the first pixel of the
+  next row of the image, which saf_blit reads too. On the image's last row that read would be
+  past the end of the source, where the framework reads whatever memory follows; saf_blit reads
+  that row's last pixel instead.
+- `SAF_BLIT_SAMPLE_CENTER`, the default, reads (x * step + step / 2) >> 16 along both axes,
+  the middle of each step, which is where a GPU's nearest filtering reads. Neither framework
+  does this. Its reference is `sample()` in the Sandbox core's
+  `tools/popcap_goldens/offset_report.py` at commit 9ef98ba.
+
+A mirrored stretch reads the same source pixels and writes them from the destination's right
+edge.
+
+**How the modes are checked.** `testdata/goldens/saf13_blit.bin` is drawn by 1.3's code and is
+compared with saf_blit in the three `_13` modes. `shipped_blit.bin` is drawn by the shipped
+framework's code (the decomp's tree under `SAF_VERSION` 0x000610) and is compared in the three
+shipped modes. `default_blit.bin` is drawn by the same shipped code with two small changes
+`extract.py` makes to its copy, one for the premultiplied filter and one for center sampling,
+and is compared in the default modes. `tools/goldens/check_references.py` checks those two
+changes, and the plain hosts, against the Sandbox core's Python references named above.
+
+The shipped framework also draws three other things differently, which no mode reproduces; the
+test counts their pixels without failing on them:
+
+- It has no `MemoryImage` line code, so a sloped line into an image with alpha is drawn as on a
+  display, without compositing alpha.
+- Its additive line on a 32-bit display steps two rows at a time when the line is steep.
+- Its rotated blits and `DrawImageF` come from different code (`DDI_BltRotated.inc`,
+  `MI_BltRotated.inc` and their helper), with the same kind of 565 short cut missing. saf_blit
+  draws them with 1.3's arithmetic in every mode, and the shipped framework's aren't compared:
+  its golden host draws only the blit cases.
 
 ## Arithmetic
 
@@ -25,18 +141,6 @@ and byte order without floating point, while 1.3's own answer at these points de
 precision mode, which Direct3D lowers unless asked not to. The golden scenes "polygon edges on
 pixel centres" and "clipped line on a whole number" keep examples of both; the test draws them
 and reports how many pixels differ, but doesn't fail on them.
-
-**The filtered stretch is drawn nearest.** With fast stretch off, 1.3 stretches a plain (not
-mirrored) image through `MemoryImage::SlowStretchBlt`, which filters, into a temporary image, and
-the colour gets applied twice. saf_blit draws every stretch with the nearest-pixel stepping of
-1.3's fast stretch and applies the colour once, so `SAF_BLIT_FAST_STRETCH` doesn't change what's
-drawn. Mirrored stretches in 1.3 always take the fast path, so those match. The golden scene
-"filtered stretches" keeps the case.
-
-In Insaniquarium this shows in one place, going by the decomp's sources: the 40 by 40 pet icons
-built at load (`WinFishApp.cpp`), each a 60 by 60 grid sprite shrunk with fast stretch off, which
-`PetDialog` shows. Its other stretches set fast stretch to `!Is3DAccelerated()`, so in software
-mode they take the nearest path and match.
 
 **Lines longer than 2^20 pixels in x or y aren't drawn.** That keeps the exact arithmetic inside
 64 bits.
@@ -73,6 +177,11 @@ which can differ in three ways:
   7's `cosf` and `sinf` are `(float)cos((double)x)` and `(float)sin((double)x)`, and saf_blit
   and the golden host compute them that way. A last-place difference in `cos` or `sin` changes
   the 16.16 steps only when a value lands within a rounding error of a step boundary.
+
+The filtered stretch works out its factors in doubles too: the source rect after clipping
+(`StretchBltClipHelper`), the scale, and each source pixel's place in the destination, which
+`(int)` truncates. With the default 53-bit precision these match the x87's; with Direct3D's 24-bit
+setting a factor can come out a step different when it sits on a boundary.
 
 Telling how often any of this changes a pixel would take goldens drawn by an x87 build of the
 same code, which this repo doesn't have.
@@ -148,4 +257,10 @@ These aren't differences in saf_blit, but they decide what "1.3's pixels" means 
 - The host is built with `-ffp-contract=off`, and its shim defines `cosf` and `sinf` the way
   MSVC 7's `math.h` does; see "Floating point" above.
 - `extract.py` also takes a version-guarded framework tree with `-D SAF_VERSION=...` (compile
-  the host with the same define). The goldens checked in here are from the 1.3 SDK drop only.
+  the host with the same define). `make_goldens.sh` builds the shipped framework's host that
+  way, from the decomp's tree at 0x000610, with the defines the Sandbox core's
+  `docs/2d_differences.md` gives at commit 31eb703.
+- The filtered stretch's enlarge branch fills two columns past the destination's width, and
+  reading for them goes past the end of the source image. Those columns are never stored. The
+  sanitized hosts (`SANITIZE=1`) build `SlowStretchBlt` without ASan checks for that reason
+  (`tools/goldens/sanitize_ignore.txt`).

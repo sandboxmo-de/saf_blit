@@ -19,6 +19,10 @@
  * result. Pixels are 32-bit unsigned arithmetic, as 1.3's ulong is. The rotated, matrix and
  * triangle draws set up their stepping in floats and doubles, as 1.3 does.
  *
+ * Where 1.3 and the framework Insaniquarium shipped with round or sample differently, the
+ * state's arith, filter and sample fields pick one (see saf_blit.h); the 1.3 values give 1.3's
+ * pixels. The filtered stretch follows MemoryImage::SlowStretchBlt and MI_SlowStretchBlt.inc.
+ *
  * Where this differs from 1.3 on purpose is listed in DIFFERENCES.md. */
 #include "saf_blit.h"
 
@@ -76,6 +80,9 @@ void saf_blit_state_init(saf_blit_state* st, const saf_blit_dest* dest) {
   st->clip = dest_whole(dest);
   st->color = 0xffffffffu;
   st->draw_mode = SAF_BLIT_NORMAL;
+  st->arith = SAF_BLIT_ARITH_SHIPPED;
+  st->filter = SAF_BLIT_FILTER_PREMUL;
+  st->sample = SAF_BLIT_SAMPLE_CENTER;
 }
 
 void saf_blit_translate(saf_blit_state* st, int32_t dx, int32_t dy) {
@@ -209,8 +216,15 @@ static uint32_t native16(uint32_t s) {
 /* ---- fills -------------------------------------------------------------------------------- */
 
 /* r is already clipped and in destination pixels. Additive fills into an image with alpha
- * draw as normal ones, as MemoryImage::FillRect has no additive case. */
-static void fill_raw(const Dst* d, saf_blit_rect r, uint32_t c, int mode) {
+ * draw as normal ones, as MemoryImage::FillRect has no additive case.
+ *
+ * arith picks the 32-bit rounding. The shipped framework's DDImage::NormalFillRect adds each
+ * channel's mask before the >> 8 (so an opaque 255 stays 255) and rounds the translucent color
+ * with 0x80; 1.3 leaves the mask out of the opaque color and the destination term and rounds
+ * with 0x7f. The 565 fill is the same in both. MemoryImage::FillRect blends red and blue as one
+ * word in 1.3 and each channel on its own in the shipped framework, which truncates
+ * differently. */
+static void fill_raw(const Dst* d, saf_blit_rect r, uint32_t c, int mode, int arith) {
   if (r.w <= 0 || r.h <= 0) return;
   uint32_t A = CA(c), R = CR(c), G = CG(c), B = CB(c);
   if (d->kind == SAF_BLIT_SCREEN32) {
@@ -225,22 +239,29 @@ static void fill_raw(const Dst* d, saf_blit_rect r, uint32_t c, int mode) {
         }
       }
     } else if (A == 255) {
-      uint32_t v = ((R * 0xff0000u) >> 8 & 0xff0000u) | ((G * 0xff00u) >> 8 & 0xff00u) | ((B * 0xffu) >> 8 & 0xffu);
+      /* the round term is the mask itself in the shipped framework, nothing in 1.3 */
+      uint32_t rr = arith == SAF_BLIT_ARITH_13 ? 0 : 0xff0000u, rg = arith == SAF_BLIT_ARITH_13 ? 0 : 0xff00u,
+               rb = arith == SAF_BLIT_ARITH_13 ? 0 : 0xffu;
+      uint32_t v = ((R * 0xff0000u + rr) >> 8 & 0xff0000u) | ((G * 0xff00u + rg) >> 8 & 0xff00u) |
+                   ((B * 0xffu + rb) >> 8 & 0xffu);
       for (int32_t y = r.y; y < r.y + r.h; y++) {
         uint32_t* p = row32(d, y) + r.x;
         for (int32_t i = 0; i < r.w; i++) p[i] = v;
       }
     } else {
-      uint32_t src = ((((R * A + 0x7f) >> 8) * 0xff0000u + 0xff0000u) >> 8 & 0xff0000u) +
-                     ((((G * A + 0x7f) >> 8) * 0xff00u + 0xff00u) >> 8 & 0xff00u) +
-                     ((((B * A + 0x7f) >> 8) * 0xffu + 0xffu) >> 8 & 0xffu);
+      uint32_t half = arith == SAF_BLIT_ARITH_13 ? 0x7f : 0x80;
+      uint32_t src = ((((R * A + half) >> 8) * 0xff0000u + 0xff0000u) >> 8 & 0xff0000u) +
+                     ((((G * A + half) >> 8) * 0xff00u + 0xff00u) >> 8 & 0xff00u) +
+                     ((((B * A + half) >> 8) * 0xffu + 0xffu) >> 8 & 0xffu);
       uint32_t oma = 256 - A;
+      uint32_t rr = arith == SAF_BLIT_ARITH_13 ? 0 : 0xff0000u, rg = arith == SAF_BLIT_ARITH_13 ? 0 : 0xff00u,
+               rb = arith == SAF_BLIT_ARITH_13 ? 0 : 0xffu;
       for (int32_t y = r.y; y < r.y + r.h; y++) {
         uint32_t* p = row32(d, y) + r.x;
         for (int32_t i = 0; i < r.w; i++) {
           uint32_t D = p[i];
-          p[i] = src + (((D & 0xff0000u) * oma) >> 8 & 0xff0000u) + (((D & 0xff00u) * oma) >> 8 & 0xff00u) +
-                 (((D & 0xffu) * oma) >> 8 & 0xffu);
+          p[i] = src + (((D & 0xff0000u) * oma + rr) >> 8 & 0xff0000u) + (((D & 0xff00u) * oma + rg) >> 8 & 0xff00u) +
+                 (((D & 0xffu) * oma + rb) >> 8 & 0xffu);
         }
       }
     }
@@ -289,8 +310,13 @@ static void fill_raw(const Dst* d, saf_blit_rect r, uint32_t c, int mode) {
         uint32_t nA = dA + ((255 - dA) * A) / 255;
         uint32_t na = 255 * A / nA;
         uint32_t oma = 256 - na;
-        p[i] = (nA << 24) | ((((D & 0xff00ffu) * oma + (c & 0xff00ffu) * na) >> 8) & 0xff00ffu) |
-               ((((D & 0x00ff00u) * oma + (c & 0x00ff00u) * na) >> 8) & 0x00ff00u);
+        if (arith == SAF_BLIT_ARITH_13)
+          p[i] = (nA << 24) | ((((D & 0xff00ffu) * oma + (c & 0xff00ffu) * na) >> 8) & 0xff00ffu) |
+                 ((((D & 0x00ff00u) * oma + (c & 0x00ff00u) * na) >> 8) & 0x00ff00u);
+        else
+          p[i] = (nA << 24) | (((((D & 0x0000ffu) * oma) >> 8) + (((c & 0x0000ffu) * na) >> 8)) & 0x0000ffu) |
+                 (((((D & 0x00ff00u) * oma) >> 8) + (((c & 0x00ff00u) * na) >> 8)) & 0x00ff00u) |
+                 (((((D & 0xff0000u) * oma) >> 8) + (((c & 0xff0000u) * na) >> 8)) & 0xff0000u);
       }
     }
   }
@@ -301,7 +327,7 @@ void saf_blit_fill_rect(const saf_blit_state* st, const saf_blit_dest* dst, cons
   Dst d;
   saf_blit_rect clip = dst_begin(st, dst, &d);
   if (empty(clip)) return;
-  fill_raw(&d, isect(rect(r->x + st->tx, r->y + st->ty, r->w, r->h), clip), st->color, st->draw_mode);
+  fill_raw(&d, isect(rect(r->x + st->tx, r->y + st->ty, r->w, r->h), clip), st->color, st->draw_mode, st->arith);
 }
 
 void saf_blit_draw_rect(const saf_blit_state* st, const saf_blit_dest* dst, const saf_blit_rect* r) {
@@ -597,7 +623,7 @@ void saf_blit_line(const saf_blit_state* st, const saf_blit_dest* dst, int32_t x
      * sloped-line pixels */
     saf_blit_rect box = rect(sx < ex ? sx : ex, sy < ey ? sy : ey, (sx < ex ? ex - sx : sx - ex) + 1,
                              (sy < ey ? ey - sy : sy - ey) + 1);
-    fill_raw(&d, box, st->color, st->draw_mode);
+    fill_raw(&d, box, st->color, st->draw_mode, st->arith);
     return;
   }
   /* every clipped end is a multiple of 1 / |span_x| or 1 / |span_y| */
@@ -727,7 +753,8 @@ void saf_blit_poly_fill(const saf_blit_state* st, const saf_blit_dest* dst, cons
       int64_t xr = floor_div(2 * r->xn - r->den, 2 * r->den);
       if (xl < min_x) xl = min_x;
       if (xr > max_x) xr = max_x;
-      if (xl <= xr) fill_raw(&d, rect((int32_t)xl, y, (int32_t)(xr - xl + 1), 1), st->color, st->draw_mode);
+      if (xl <= xr)
+        fill_raw(&d, rect((int32_t)xl, y, (int32_t)(xr - xl + 1), 1), st->color, st->draw_mode, st->arith);
       l->xn += l->dxn;
       r->xn += r->dxn;
     }
@@ -745,10 +772,12 @@ typedef struct BlitOp {
   int src_has_alpha;       /* MemoryImage::AdditiveBlt asks the source */
   uint32_t ca, cr, cg, cb; /* alpha, and the channels times alpha / 255 */
   uint32_t R, G, B;        /* the colour's own channels */
+  int arith;               /* SAF_BLIT_ARITH_SHIPPED or _13 */
 } BlitOp;
 
-static void op_init(BlitOp* op, int kind, int mode, uint32_t color, const saf_blit_source* src) {
+static void op_init(BlitOp* op, int kind, int mode, uint32_t color, const saf_blit_source* src, int arith) {
   op->kind = kind;
+  op->arith = arith;
   op->mode = mode;
   op->white = (color == 0xffffffffu);
   op->ca = CA(color);
@@ -809,7 +838,10 @@ static void span_screen32(const BlitOp* op, uint32_t* d, const uint32_t* s, int3
   }
 }
 
-/* DDI_AlphaBlt.inc and DDI_Additive.inc, 16 bits, 565. */
+/* DDI_AlphaBlt.inc and DDI_Additive.inc, 16 bits, 565. With SAF_BLIT_ARITH_13, plain and grey
+ * colors take 1.3's OPTIMIZE_SOFTWARE_DRAWING short cuts, which blend two channels in one word
+ * with 5-bit factors. The shipped framework has no short cut and blends every color with full
+ * 8-bit factors, one channel at a time. */
 static void span_screen16(const BlitOp* op, uint16_t* d, const uint32_t* s, int32_t n) {
   if (op->mode == SAF_BLIT_ADDITIVE) {
     for (int32_t i = 0; i < n; i++) {
@@ -837,15 +869,20 @@ static void span_screen16(const BlitOp* op, uint16_t* d, const uint32_t* s, int3
       uint32_t N = native16(s[i]);
       if (a == 255) {
         d[i] = (uint16_t)N;
-      } else {
+      } else if (op->arith == SAF_BLIT_ARITH_13) {
+        /* 1.3's 5-6-5 short cut: green and red-blue blended as one word, the factor cut to 5 bits */
         uint32_t D = d[i], oma = (256 - a) >> 3;
         uint32_t t = ((((D | D << 16) & 0x07e0f81fu) * oma) >> 5) & 0x07e0f81fu;
         d[i] = (uint16_t)(N + (t | t >> 16));
+      } else {
+        uint32_t D = d[i], oma = 256 - a;
+        d[i] = (uint16_t)(N + (((D & 0xf800u) * oma) >> 8 & 0xf800u) + (((D & 0x07e0u) * oma) >> 8 & 0x07e0u) +
+                          (((D & 0x1fu) * oma) >> 8 & 0x1fu));
       }
     }
     return;
   }
-  if (op->grey) {
+  if (op->grey && op->arith == SAF_BLIT_ARITH_13) {
     uint32_t c5 = op->cr >> 3;
     for (int32_t i = 0; i < n; i++) {
       uint32_t a = s[i] >> 24;
@@ -880,8 +917,10 @@ static void span_screen16(const BlitOp* op, uint16_t* d, const uint32_t* s, int3
   }
 }
 
-/* MI_NormalBlt.inc's general path and MI_AdditiveBlt.inc: an image with alpha as destination.
- * The blend works out the destination's new alpha and weights the source by it. */
+/* MI_NormalBlt.inc and MI_AdditiveBlt.inc: an image with alpha as destination. The blend works
+ * out the destination's new alpha and weights the source by it. With SAF_BLIT_ARITH_13, plain and
+ * grey colors take 1.3's short cuts, which blend red and blue as one word; the shipped framework
+ * takes the general path for every color, and the two truncate in a different order. */
 static void span_image32(const BlitOp* op, uint32_t* d, const uint32_t* s, int32_t n) {
   if (op->mode == SAF_BLIT_ADDITIVE) {
     uint32_t cr = op->cr, cg = op->cg, cb = op->cb;
@@ -920,11 +959,15 @@ static void span_image32(const BlitOp* op, uint32_t* d, const uint32_t* s, int32
     a = 255 * a / nA;
     uint32_t oma = 256 - a;
     uint32_t rb, g;
-    if (op->white) {
+    if (op->white && op->arith == SAF_BLIT_ARITH_13) {
       rb = ((((D & 0xff00ffu) * oma) >> 8) + (((S & 0xff00ffu) * a) >> 8)) & 0xff00ffu;
       g = ((((D & 0x00ff00u) * oma) >> 8) + (((S & 0x00ff00u) * a) >> 8)) & 0x00ff00u;
       d[i] = (nA << 24) | rb | g;
-    } else if (op->R == op->G && op->G == op->B) {
+    } else if (op->white) {
+      d[i] = (nA << 24) | (((((D & 0x0000ffu) * oma) >> 8) + (((S & 0x0000ffu) * a) >> 8)) & 0x0000ffu) |
+             (((((D & 0x00ff00u) * oma) >> 8) + (((S & 0x00ff00u) * a) >> 8)) & 0x00ff00u) |
+             (((((D & 0xff0000u) * oma) >> 8) + (((S & 0xff0000u) * a) >> 8)) & 0xff0000u);
+    } else if (op->R == op->G && op->G == op->B && op->arith == SAF_BLIT_ARITH_13) {
       uint32_t c = op->R;
       rb = ((((D & 0xff00ffu) * oma) >> 8) + (((((S & 0xff00ffu) * c) >> 8) & 0xff00ffu) * a >> 8)) & 0xff00ffu;
       g = ((((D & 0x00ff00u) * oma) >> 8) + (((S & 0x00ff00u) * c * a) >> 16)) & 0x00ff00u;
@@ -999,7 +1042,7 @@ static void blit_common(const saf_blit_state* st, const saf_blit_dest* dst, cons
    * still takes the display arithmetic */
   int kind = (mirror && d.kind == SAF_BLIT_IMAGE32) ? SAF_BLIT_SCREEN32 : d.kind;
   BlitOp op;
-  op_init(&op, kind, st->draw_mode, image_color(st), src);
+  op_init(&op, kind, st->draw_mode, image_color(st), src, st->arith);
   blit_raw(&d, &op, src, cs, dr.x, dr.y, mirror);
 }
 
@@ -1088,6 +1131,247 @@ static void stretch_px16(const BlitOp* op, uint16_t* q, uint32_t S) {
                   (((D & 0x1fu) * oma + (N & 0x1fu) * op->cb) >> 8 & 0x1fu));
 }
 
+/* A pixel of the fast stretch's walk. The shipped framework steps before it reads, so its last
+ * read in a row is one past the rect: the next cel, or the first pixel of the next row in
+ * memory. Past the end of the source it reads the row's last pixel instead. */
+static uint32_t walk_pixel(const saf_blit_source* src, int32_t x, int32_t y) {
+  if (x < src->w) return src_pixel(src, x, y);
+  if (y + 1 < src->h) return src_pixel(src, x - src->w, y + 1);
+  return src_pixel(src, src->w - 1, y);
+}
+
+/* The nearest-pixel stretch: DDI_FastStretch.inc and DDI_FastStretch_Additive.inc. */
+static void fast_stretch(const saf_blit_state* st, const Dst* d, const saf_blit_source* src, saf_blit_rect sr,
+                         saf_blit_rect full, saf_blit_rect out, int mirror) {
+  /* MemoryImage::StretchBltClipHelper and its mirror twin, in 16.16 with exact division where
+   * 1.3 goes through doubles: the source's left edge moves by the destination's cut times the
+   * scale, and each destination pixel steps the source by src / dst. */
+  int64_t cut_x = mirror ? (int64_t)(full.w - out.w) - (out.x - full.x) : (int64_t)(out.x - full.x);
+  int64_t cut_y = out.y - full.y;
+  int64_t fx0 = (int64_t)sr.x * 65536 + floor_div(cut_x * sr.w * 65536, full.w);
+  int64_t fy = (int64_t)sr.y * 65536 + floor_div(cut_y * sr.h * 65536, full.h);
+  int64_t add_x = ((int64_t)sr.w * 65536) / full.w;
+  int64_t add_y = ((int64_t)sr.h * 65536) / full.h;
+  /* where in its step each destination pixel reads */
+  if (st->sample == SAF_BLIT_SAMPLE_SHIPPED) {
+    fx0 += add_x;
+  } else if (st->sample != SAF_BLIT_SAMPLE_13) {
+    fx0 += add_x / 2;
+    fy += add_y / 2;
+  }
+
+  BlitOp op;
+  op_init(&op, d->kind == SAF_BLIT_SCREEN16 ? SAF_BLIT_SCREEN16 : SAF_BLIT_SCREEN32, st->draw_mode, image_color(st),
+          src, st->arith);
+  for (int32_t row = 0; row < out.h; row++, fy += add_y) {
+    int32_t sy = (int32_t)(fy >> 16);
+    int64_t fx = fx0;
+    for (int32_t i = 0; i < out.w; i++, fx += add_x) {
+      int32_t dx = mirror ? out.x + out.w - 1 - i : out.x + i;
+      uint32_t S = walk_pixel(src, (int32_t)(fx >> 16), sy);
+      if (d->kind == SAF_BLIT_SCREEN16) stretch_px16(&op, row16(d, out.y + row) + dx, S);
+      else stretch_px32(&op, row32(d, out.y + row) + dx, S);
+    }
+  }
+}
+
+/* ---- the filtered stretch ------------------------------------------------------------------ */
+
+/* MemoryImage::SlowStretchBlt and its MI_SlowStretchBlt.inc. The framework filters into two
+ * buffers it allocates: each source row resized across, then the rows resized down, four 32-bit
+ * sums per pixel in the order b, g, r, a. Every step is a sum of products wrapping at 2^32, so
+ * a destination pixel's sum is the same as the sum, over every source pixel that reaches it, of
+ * its across factor times its down factor times the channel. That's what this works out, a row
+ * of destination pixels at a time, without the buffers.
+ *
+ * The factors come from doubles, as in the framework; see DIFFERENCES.md. Destination pixels are
+ * numbered from 1, as in the framework's buffers, which keep spare columns and rows around the
+ * ones it stores. */
+typedef struct Filter {
+  const saf_blit_source* src;
+  double sx, sy, sw, sh; /* the source rect StretchBltClipHelper worked out */
+  int32_t dw, dh;        /* the destination rect, after clipping */
+  int32_t sxi, syi;      /* the first source column and row read */
+  int32_t swi, shi;      /* how many columns and rows are read */
+  double fx, fy;         /* the shrink branch's dest / src, or the enlarge branch's step */
+  double offx, offy;     /* the shrink branch's start */
+  int shrink_x, shrink_y;
+  int premul;            /* SAF_BLIT_FILTER_PREMUL: colour weighted by alpha while summing */
+} Filter;
+
+/* The source pixel at column x of row y, read as the framework reads its bits, as one block of
+ * w * h pixels: a column past the right edge is the start of the next row. Past the end of the
+ * block reads as 0. */
+static uint32_t filter_pixel(const Filter* f, int32_t x, int32_t y) {
+  const saf_blit_source* s = f->src;
+  int64_t at = (int64_t)y * s->w + x;
+  if (at < 0 || at >= (int64_t)s->w * s->h) return 0;
+  return src_pixel(s, (int32_t)(at % s->w), (int32_t)(at / s->w));
+}
+
+/* Adds factor times the pixel's channels to sum[0..3] (b, g, r, a). */
+static void filter_add(const Filter* f, uint32_t* sum, uint32_t factor, uint32_t p) {
+  uint32_t a = p >> 24, b = p & 0xffu, g = (p >> 8) & 0xffu, r = (p >> 16) & 0xffu;
+  if (f->premul) {
+    b = (b * a + 127) / 255;
+    g = (g * a + 127) / 255;
+    r = (r * a + 127) / 255;
+  }
+  sum[0] += factor * b;
+  sum[1] += factor * g;
+  sum[2] += factor * r;
+  sum[3] += factor * a;
+}
+
+/* The down factor of source row y (counted from f->syi) into destination row t, 0 when the row
+ * doesn't reach it. In the enlarge branch only the two rows the code reads give a factor. */
+static uint32_t filter_down(const Filter* f, int32_t y, int32_t t) {
+  if (f->shrink_y) {
+    double d1 = f->fy * y + f->offy;
+    double d2 = d1 + f->fy;
+    int32_t i1 = (int32_t)floor(d1), i2 = (int32_t)floor(d2);
+    if (i1 == i2) return i1 == t ? (uint32_t)(int32_t)(256 * f->fy) : 0;
+    if (i1 == t) return (uint32_t)(int32_t)(256 * (i2 - d1));
+    if (i2 == t) return (uint32_t)(int32_t)(256 * (d2 - i2));
+    return 0;
+  }
+  double s = (t - 1) * f->fy + (f->sy - (int32_t)f->sy);
+  int32_t si = (int32_t)s;
+  uint32_t f1 = (uint32_t)(int32_t)(256 * (1.0 - (s - si)));
+  /* the last row is read twice, once for each factor */
+  int32_t s2 = si == f->shi - 1 ? si : si + 1;
+  return (y == si ? f1 : 0) + (y == s2 ? 256 - f1 : 0);
+}
+
+/* Adds source row y's across sums, times down, into sum for the destination columns x0 to
+ * x0 + n - 1. */
+static void filter_across(const Filter* f, uint32_t (*sum)[4], int32_t x0, int32_t n, int32_t y, uint32_t down) {
+  int32_t row = f->syi + y;
+  if (f->shrink_x) {
+    for (int32_t x = 0; x < f->swi; x++) {
+      double d1 = f->fx * x + f->offx;
+      double d2 = d1 + f->fx;
+      int32_t i1 = (int32_t)d1, i2 = (int32_t)d2;
+      if (i1 + 1 < x0 || i1 >= x0 + n) continue;
+      uint32_t p = filter_pixel(f, f->sxi + x, row);
+      if (i1 == i2) {
+        if (i1 >= x0) filter_add(f, sum[i1 - x0], down * (uint32_t)(int32_t)(257 * f->fx), p);
+      } else {
+        /* the second factor goes to the next column, whatever i2 is */
+        if (i1 >= x0) filter_add(f, sum[i1 - x0], down * (uint32_t)(int32_t)(257 * (i2 - d1)), p);
+        if (i1 + 1 < x0 + n) filter_add(f, sum[i1 + 1 - x0], down * (uint32_t)(int32_t)(257 * (d2 - i2)), p);
+      }
+    }
+    return;
+  }
+  for (int32_t t = x0; t < x0 + n; t++) {
+    double s = (t - 1) * f->fx + f->sx;
+    int32_t si = (int32_t)s;
+    uint32_t f1 = (uint32_t)(int32_t)(257 * (1.0 - (s - si)));
+    filter_add(f, sum[t - x0], down * f1, filter_pixel(f, si, row));
+    if (257 - f1 != 0) filter_add(f, sum[t - x0], down * (257 - f1), filter_pixel(f, si + 1, row));
+  }
+}
+
+/* The framework's last loop: one destination pixel from its sums, blended into D. */
+static uint32_t filter_store(const uint32_t* sum, uint32_t D, int mode) {
+  int32_t b = (int32_t)(sum[0] >> 16), g = (int32_t)(sum[1] >> 16), r = (int32_t)(sum[2] >> 16),
+          a = (int32_t)(sum[3] >> 16);
+  if (a == 0) return D;
+  if (mode == SAF_BLIT_FILTER_PREMUL) {
+    /* the color was summed weighted by alpha; divide it back out */
+    b = (b * 255 + a / 2) / a;
+    g = (g * 255 + a / 2) / a;
+    r = (r * 255 + a / 2) / a;
+    if (b > 255) b = 255;
+    if (g > 255) g = 255;
+    if (r > 255) r = 255;
+  }
+  int32_t da = (int32_t)(D >> 24);
+  int32_t nda = da + ((255 - da) * a) / 255;
+  /* the shipped framework weights the color by its share of the new alpha; 1.3 doesn't */
+  if (mode != SAF_BLIT_FILTER_13) a = 255 * a / (a + da);
+  uint32_t oma = (uint32_t)(256 - a);
+  return ((uint32_t)nda << 24) | ((((D & 0x0000ffu) * oma) >> 8 & 0x0000ffu) + (uint32_t)((b * a) >> 8)) |
+         ((((D & 0x00ff00u) * oma) >> 8 & 0x00ff00u) + ((uint32_t)((g * a) >> 8) << 8)) |
+         ((((D & 0xff0000u) * oma) >> 8 & 0xff0000u) + ((uint32_t)((r * a) >> 8) << 16));
+}
+
+/* Graphics::DrawImage with a destination rect and fast stretch off: DDImage::StretchBlt's slow
+ * branch. On a display it filters into a new, empty image the size of the clipped destination
+ * and blits that with the color and draw mode. An image with alpha goes to
+ * MemoryImage::StretchBlt, which filters straight into it and ignores both. */
+static void filtered_stretch(const saf_blit_state* st, const Dst* d, const saf_blit_source* src, saf_blit_rect sr,
+                             saf_blit_rect full, saf_blit_rect out) {
+  Filter f;
+  f.src = src;
+  f.premul = st->filter == SAF_BLIT_FILTER_PREMUL;
+  f.dw = out.w;
+  f.dh = out.h;
+  /* StretchBltClipHelper */
+  double xf = sr.w / (double)full.w, yf = sr.h / (double)full.h;
+  f.sx = sr.x + (out.x - full.x) * xf;
+  f.sy = sr.y + (out.y - full.y) * yf;
+  f.sw = sr.w + (out.w - full.w) * xf;
+  f.sh = sr.h + (out.h - full.h) * yf;
+  if (!(f.sw > 0 && f.sh > 0)) return;
+
+  f.sxi = (int32_t)floor(f.sx);
+  f.syi = (int32_t)floor(f.sy);
+  f.swi = (int32_t)ceil(f.sw + (f.sx - f.sxi));
+  f.shi = (int32_t)ceil(f.sh + (f.sy - f.syi));
+  if (f.sxi < 0) f.sxi = 0;
+  if (f.syi < 0) f.syi = 0;
+  if (f.sxi + f.swi > src->w) f.swi = src->w - f.sxi;
+  if (f.syi + f.shi > src->h) f.shi = src->h - f.syi;
+  if (f.swi <= 0 || f.shi <= 0) return;
+
+  f.shrink_x = f.sw >= f.dw;
+  f.shrink_y = f.sh >= f.dh;
+  f.offx = f.offy = 0;
+  if (f.shrink_x) {
+    f.fx = f.dw / f.sw;
+    f.offx = 1.0 + (f.sxi - f.sx) * f.fx;
+  } else {
+    /* 1.3 guards a destination one pixel wide; the shipped code divides by zero there, which
+     * only a clipped enlarge can reach, so every mode takes 1.3's guard */
+    f.fx = f.dw != 1 ? (f.sw - 1) / (f.dw - 1) : f.sw / f.dw;
+  }
+  if (f.shrink_y) {
+    f.fy = f.dh / f.sh;
+    f.offy = 1.0 + (f.syi - f.sy) * f.fy;
+  } else {
+    f.fy = f.dh != 1 ? (f.sh - 1) / (f.dh - 1) : f.sh / f.dh;
+  }
+
+  /* the blit of each filtered row onto a display */
+  BlitOp op;
+  int kind = d->kind;
+  op_init(&op, kind, st->draw_mode, image_color(st), src, st->arith);
+  uint32_t sum[SAF_BLIT_CHUNK][4];
+  uint32_t px[SAF_BLIT_CHUNK];
+  for (int32_t t = 1; t <= f.dh; t++) {
+    for (int32_t x0 = 1; x0 <= f.dw; x0 += SAF_BLIT_CHUNK) {
+      int32_t n = f.dw - x0 + 1;
+      if (n > SAF_BLIT_CHUNK) n = SAF_BLIT_CHUNK;
+      memset(sum, 0, sizeof(sum[0]) * (size_t)n);
+      for (int32_t y = 0; y < f.shi; y++) {
+        uint32_t down = filter_down(&f, y, t);
+        if (down != 0) filter_across(&f, sum, x0, n, y, down);
+      }
+      int32_t dx = out.x + x0 - 1, dy = out.y + t - 1;
+      if (kind == SAF_BLIT_IMAGE32) {
+        uint32_t* q = row32(d, dy) + dx;
+        for (int32_t i = 0; i < n; i++) q[i] = filter_store(sum[i], q[i], st->filter);
+        continue;
+      }
+      for (int32_t i = 0; i < n; i++) px[i] = filter_store(sum[i], 0, st->filter);
+      if (kind == SAF_BLIT_SCREEN16) span_screen16(&op, row16(d, dy) + dx, px, n);
+      else span_screen32(&op, row32(d, dy) + dx, px, n);
+    }
+  }
+}
+
 void saf_blit_stretch(const saf_blit_state* st, const saf_blit_dest* dst, const saf_blit_source* src,
                       const saf_blit_rect* dst_rect, const saf_blit_rect* src_rect, int mirror) {
   if (!st || !src_ok(src) || !dst_rect) return;
@@ -1099,30 +1383,9 @@ void saf_blit_stretch(const saf_blit_state* st, const saf_blit_dest* dst, const 
   saf_blit_rect full = rect(dst_rect->x + st->tx, dst_rect->y + st->ty, dst_rect->w, dst_rect->h);
   saf_blit_rect out = isect(full, clip);
   if (empty(out)) return;
-
-  /* MemoryImage::StretchBltClipHelper and its mirror twin, in 16.16 with exact division where
-   * 1.3 goes through doubles: the source's left edge moves by the destination's cut times the
-   * scale, and each destination pixel steps the source by src / dst. */
-  int64_t cut_x = mirror ? (int64_t)(full.w - out.w) - (out.x - full.x) : (int64_t)(out.x - full.x);
-  int64_t cut_y = out.y - full.y;
-  int64_t fx0 = (int64_t)sr.x * 65536 + floor_div(cut_x * sr.w * 65536, full.w);
-  int64_t fy = (int64_t)sr.y * 65536 + floor_div(cut_y * sr.h * 65536, full.h);
-  int64_t add_x = ((int64_t)sr.w * 65536) / full.w;
-  int64_t add_y = ((int64_t)sr.h * 65536) / full.h;
-
-  BlitOp op;
-  op_init(&op, d.kind == SAF_BLIT_SCREEN16 ? SAF_BLIT_SCREEN16 : SAF_BLIT_SCREEN32, st->draw_mode, image_color(st),
-          src);
-  for (int32_t row = 0; row < out.h; row++, fy += add_y) {
-    int32_t sy = (int32_t)(fy >> 16);
-    int64_t fx = fx0;
-    for (int32_t i = 0; i < out.w; i++, fx += add_x) {
-      int32_t dx = mirror ? out.x + out.w - 1 - i : out.x + i;
-      uint32_t S = src_pixel(src, (int32_t)(fx >> 16), sy);
-      if (d.kind == SAF_BLIT_SCREEN16) stretch_px16(&op, row16(&d, out.y + row) + dx, S);
-      else stretch_px32(&op, row32(&d, out.y + row) + dx, S);
-    }
-  }
+  /* Graphics::DrawImageMirror always takes the fast stretch */
+  if (mirror || (st->flags & SAF_BLIT_FAST_STRETCH)) fast_stretch(st, &d, src, sr, full, out, mirror);
+  else filtered_stretch(st, &d, src, sr, full, out);
 }
 
 /* Graphics::DrawImageBox: corners as they are, then the top and bottom edges, the sides and the

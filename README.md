@@ -1,15 +1,16 @@
 # saf_blit
 
 A small C99 library that draws 2D the way SexyAppFramework 1.3's software path does: fills,
-outlines, lines with clipping, polygon fill, blits, mirrored blits, cels, stretches, nine-slice
-boxes, rotated blits, blits at fractional positions, and matrix and textured triangle draws,
-onto a 32-bit display, a 565 display or an image with alpha. The output is checked bit for bit
-against pixels drawn by 1.3's own code.
+outlines, lines with clipping, polygon fill, blits, mirrored blits, cels, nearest-pixel and
+filtered stretches, nine-slice boxes, rotated blits, blits at fractional positions, and matrix
+and textured triangle draws, onto a 32-bit display, a 565 display or an image with alpha. The
+output is checked bit for bit against pixels drawn by 1.3's own code, and, where the framework
+Insaniquarium shipped with rounds or samples differently, against that framework's code too.
 
 It needs nothing beyond the C library, allocates nothing and keeps no global state. The fills,
-lines and ordinary blits use integer arithmetic only and run on targets without an FPU. The
-rotated, fractional-position, matrix and triangle draws set up in floats and doubles (and the
-rotated ones call `cos` and `sin`), as 1.3 does. The header compiles as C99 and as C++.
+lines, ordinary blits and nearest-pixel stretches use integer arithmetic only and run on targets
+without an FPU. The filtered stretch and the rotated, fractional-position, matrix and triangle
+draws set up in floats and doubles (and the rotated ones call `cos` and `sin`), as 1.3 does. The header compiles as C99 and as C++.
 
 ## API
 
@@ -38,6 +39,19 @@ The other calls are `saf_blit_draw_rect`, `saf_blit_clear_rect`, `saf_blit_line`
 `saf_blit_blit_rotated`, `saf_blit_blit_f`, `saf_blit_blit_matrix` and `saf_blit_triangles`,
 plus `saf_blit_clip`, `saf_blit_set_clip` and `saf_blit_clear_clip` for the clip rect.
 
+Three fields of the state pick between 1.3's behavior, the shipped framework's and saf_blit's
+own where they differ. `saf_blit_state_init` sets the defaults, which aren't 1.3's:
+
+| Field | What it decides | Default | Others |
+|---|---|---|---|
+| `arith` | rounding of 32-bit fills, and of 565 and image alpha blits with no color or a grey one | `SAF_BLIT_ARITH_SHIPPED` | `SAF_BLIT_ARITH_13` |
+| `filter` | how the filtered stretch (fast stretch off) combines color and alpha | `SAF_BLIT_FILTER_PREMUL`, saf_blit's own | `SAF_BLIT_FILTER_SHIPPED`, `SAF_BLIT_FILTER_13` |
+| `sample` | where the fast stretch reads within each step | `SAF_BLIT_SAMPLE_CENTER`, saf_blit's own | `SAF_BLIT_SAMPLE_SHIPPED`, `SAF_BLIT_SAMPLE_13` |
+
+For 1.3's pixels, set all three to their `_13` values after `saf_blit_state_init`. The header
+documents each value, and `DIFFERENCES.md` says what each framework does and why the defaults
+were chosen.
+
 The caller picks the destination kind, and has to pick it the way 1.3 did. In 1.3 every image is
 a DDImage, and a DDImage with neither transparent nor translucent pixels (the screen, and any
 image created without alpha) is drawn into as a display surface: `SAF_BLIT_SCREEN32` or
@@ -56,22 +70,32 @@ header alone as C99 and as C++98. `-DSAF_BLIT_SANITIZE=ON` builds everything wit
 ## The goldens
 
 `test/golden_cases.h` describes a set of scenes on synthetic images made from a hash. Each scene
-is drawn in seven variants (colour, draw mode, colorize) on all three destination kinds.
-`testdata/goldens/saf13_blit.bin` holds what 1.3 drew for every one of them, and `test_saf_blit`
-draws the same with saf_blit and compares. `test/golden_xform_cases.h` and
-`testdata/goldens/saf13_xform.bin` do the same for the rotated, fractional-position, matrix and
-triangle draws. Cases marked `known_diff` are the deliberate
-differences; the test prints their differing pixel counts and doesn't fail on them.
+is drawn in seven variants (color, draw mode, colorize) on all three destination kinds.
+`test_saf_blit` draws every case with saf_blit and compares it with four golden files in
+`testdata/goldens/`:
 
-The goldens are made from the user's own copy of the 1.3 SDK:
+- `saf13_blit.bin`, what 1.3 drew, compared with saf_blit in the three `_13` modes;
+- `saf13_xform.bin`, what 1.3 drew for the rotated, fractional-position, matrix and triangle
+  draws of `test/golden_xform_cases.h`, which the modes don't affect;
+- `shipped_blit.bin`, what the framework Insaniquarium shipped with drew, compared in the three
+  shipped modes;
+- `default_blit.bin`, what that framework drew with saf_blit's premultiplied filter and center
+  sampling put into its copy of the code, compared in the default modes.
 
-    tools/goldens/make_goldens.sh <SDK>/source/SexyAppFramework
+Cases marked `known_diff` are the deliberate differences, and a few cases the shipped framework
+draws differently for reasons no mode covers are listed in the test; it prints their differing
+pixel counts and doesn't fail on them.
 
-`extract.py` copies the drawing functions out of the SDK into `local/goldens-build/`, which git
+The goldens are made from the user's own copy of the 1.3 SDK and the decomp's framework tree:
+
+    tools/goldens/make_goldens.sh <SDK>/source/SexyAppFramework <framework tree>/SexyAppFramework
+
+`extract.py` copies the drawing functions out of each into `local/goldens-build/`, which git
 ignores, `host.cpp` is compiled against them and the stand-in headers in `tools/goldens/shim/`,
-and its output replaces the golden files. `SANITIZE=1` also builds a sanitized host and checks it
-writes the same bytes. No PopCap source text is in this repo, only the pixels.
-`testdata/goldens/SOURCES.md` records where the current file came from.
+and its output replaces the golden files. `SANITIZE=1` also builds sanitized hosts and checks they
+write the same bytes. No PopCap source text is in this repo, only the pixels.
+`tools/goldens/check_references.py` checks the default and shipped stretches against the Sandbox
+core's Python references. `testdata/goldens/SOURCES.md` records where the current files came from.
 
 ## Where it came from
 
@@ -79,13 +103,15 @@ The drawing code is the Sandbox core's `src/graphics.c` at commit 5056e67 (with 
 from its `src/image.c`), moved from the Sandbox's image and graphics-context types onto plain
 structs. The pixel arithmetic is unchanged. The rotated, fractional-position, matrix and
 triangle draws were written here, from 1.3's `BltRotatedHelper.inc` and the blitters that
-include it, and from its software triangle renderer, `SWTri.cpp`. The test cases, the golden file and the golden tools
-are the Sandbox's too, cut down to the blit goldens; each file's header comment says which
+include it, and from its software triangle renderer, `SWTri.cpp`. The filtered stretch and the
+shipped framework's arithmetic were written here too, from `MemoryImage::SlowStretchBlt` and
+its `MI_SlowStretchBlt.inc` and from the decomp's framework tree. The test cases and the golden
+tools are the Sandbox's, cut down to the blit goldens; each file's header comment says which
 Sandbox file and commit it came from.
 
 ## License
 
 zlib; see `LICENSE`. The code was extracted from the Sandbox core's blitter, which is under the same
 license. Its pixel arithmetic reproduces PopCap's SexyAppFramework 1.3, which has its own license from
-PopCap; `src/saf_blit.c` says so at its top. `testdata/goldens/saf13_blit.bin` holds what 1.3's own code
-drew for made-up test images; it contains no PopCap art or source text.
+PopCap; `src/saf_blit.c` says so at its top. The files in `testdata/goldens/` hold what PopCap's own code
+drew for made-up test images; they contain no PopCap art or source text.

@@ -1,10 +1,13 @@
 /* Tests for saf_blit. Adapted from the Sandbox core's test/test_graphics.c at commit 5056e67.
  *
  * The first part checks pixels worked by hand from 1.3's formulas (DDImage.cpp,
- * DDI_AlphaBlt.inc, MI_NormalBlt.inc and friends). The second draws every case in
- * golden_cases.h and compares it with the pixels 1.3's own code drew, which
- * tools/goldens/make_goldens.sh writes to testdata/goldens/saf13_blit.bin. Cases marked
- * known_diff are drawn and their differing pixels counted, but they don't fail the test. */
+ * DDI_AlphaBlt.inc, MI_NormalBlt.inc and friends) and the shipped framework's. The second draws
+ * every case in golden_cases.h and compares it with the golden files
+ * tools/goldens/make_goldens.sh writes: what 1.3's own code drew, drawn with the 1.3 modes;
+ * what the shipped framework's code drew, drawn with the shipped modes; and what that code
+ * drew with saf_blit's default stretches put in, drawn with the defaults. Cases marked
+ * known_diff, and cases the shipped framework draws differently for reasons no mode covers,
+ * are drawn and their differing pixels counted, but they don't fail the test. */
 #include "saf_blit.h"
 #include "golden_cases.h"
 #include "golden_xform_cases.h"
@@ -79,6 +82,24 @@ static saf_blit_rect R(int32_t x, int32_t y, int32_t w, int32_t h) {
 
 static Surface sa, sb;
 
+/* 1.3's arithmetic, filter and fast-stretch sampling, for checks worked from 1.3's code */
+static void modes_13(saf_blit_state* st) {
+  st->arith = SAF_BLIT_ARITH_13;
+  st->filter = SAF_BLIT_FILTER_13;
+  st->sample = SAF_BLIT_SAMPLE_13;
+}
+
+/* Whether every pixel is a grey within 3 of g, alpha aside. The filter's factors are truncated, so
+ * a shrink comes out a few steps dark. */
+static int all_grey(const Surface* s, uint32_t g) {
+  for (int32_t y = 0; y < s->d.h; y++)
+    for (int32_t x = 0; x < s->d.w; x++) {
+      uint32_t p = at(s, x, y), r = (p >> 16) & 0xff;
+      if (r != ((p >> 8) & 0xff) || r != (p & 0xff) || r + 3 < g || r > g + 3) return 0;
+    }
+  return 1;
+}
+
 /* ---- worked by hand ----------------------------------------------------------------------- */
 
 static void test_state(void) {
@@ -86,6 +107,8 @@ static void test_state(void) {
   surface(&sa, 10, 8, SAF_BLIT_SCREEN32, 0);
   saf_blit_state_init(&st, &sa.d);
   CHECK(st.clip.w == 10 && st.clip.h == 8 && st.color == 0xffffffffu && st.flags == 0 && st.tx == 0);
+  CHECK(st.arith == SAF_BLIT_ARITH_SHIPPED && st.filter == SAF_BLIT_FILTER_PREMUL &&
+        st.sample == SAF_BLIT_SAMPLE_CENTER);
   saf_blit_translate(&st, 3, 2);
   saf_blit_rect c = R(0, 0, 100, 100);
   saf_blit_clip(&st, &c);
@@ -123,7 +146,22 @@ static void test_fills(void) {
   surface(&sa, 8, 8, SAF_BLIT_SCREEN32, 0);
   saf_blit_state_init(&st, &sa.d);
   saf_blit_rect all = R(0, 0, 8, 8);
+  /* the shipped framework rounds an opaque fill with the mask: 255 stays 255 */
+  saf_blit_fill_rect(&st, &sa.d, &all);
+  CHECK(at(&sa, 0, 0) == 0x00ffffffu);
+  st.color = 0xffc86432u;
+  saf_blit_fill_rect(&st, &sa.d, &all);
+  CHECK(at(&sa, 3, 3) == 0x00c86432u);
+  /* and a translucent one with 0x80, and the destination with the mask */
+  surface(&sa, 4, 4, SAF_BLIT_SCREEN32, 0x000000ffu);
+  st.color = 0x80ff0000u;
+  saf_blit_rect r = R(0, 0, 4, 4);
+  saf_blit_fill_rect(&st, &sa.d, &r);
+  CHECK(at(&sa, 0, 0) == 0x00800080u);
   /* 1.3 packs an opaque fill as (c * mask) >> 8 on a 32-bit display: 255 becomes 254 */
+  surface(&sa, 8, 8, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  modes_13(&st);
   saf_blit_fill_rect(&st, &sa.d, &all);
   CHECK(at(&sa, 0, 0) == 0x00fefefeu && at(&sa, 7, 7) == 0x00fefefeu);
   st.color = 0xffc86432u;
@@ -136,8 +174,8 @@ static void test_fills(void) {
   CHECK(at(&sa, 1, 1) == 0x007f0000u);
   surface(&sa, 4, 4, SAF_BLIT_SCREEN32, 0x000000ffu);
   saf_blit_state_init(&st, &sa.d);
+  modes_13(&st);
   st.color = 0x80ff0000u;
-  saf_blit_rect r = R(0, 0, 4, 4);
   saf_blit_fill_rect(&st, &sa.d, &r);
   CHECK(at(&sa, 0, 0) == 0x007f007fu);
   /* additive: the colour times its alpha, added and capped */
@@ -182,6 +220,7 @@ static void test_fills(void) {
         at(&sa, 4, 2) != 0);
   surface(&sa, 2, 2, SAF_BLIT_SCREEN32, 0);
   saf_blit_state_init(&st, &sa.d);
+  modes_13(&st);
   st.color = 0x80ff0000u;
   r = R(0, 0, 0, 0);
   saf_blit_draw_rect(&st, &sa.d, &r);
@@ -190,6 +229,7 @@ static void test_fills(void) {
   /* an image with alpha takes MemoryImage's fill, which keeps alpha */
   surface(&sa, 2, 1, SAF_BLIT_IMAGE32, 0);
   saf_blit_state_init(&st, &sa.d);
+  modes_13(&st);
   st.color = 0x80ff0000u;
   r = R(0, 0, 2, 1);
   saf_blit_fill_rect(&st, &sa.d, &r);
@@ -320,6 +360,8 @@ static void test_stretch_and_box(void) {
   saf_blit_source s = sprite(4, 1, abcd);
   surface(&sa, 8, 1, SAF_BLIT_SCREEN32, 0);
   saf_blit_state_init(&st, &sa.d);
+  modes_13(&st);
+  st.flags = SAF_BLIT_FAST_STRETCH;
   saf_blit_rect dr = R(0, 0, 8, 1);
   saf_blit_stretch(&st, &sa.d, &s, &dr, NULL, 0);
   uint32_t want[8] = {0xa0, 0xa0, 0xb0, 0xb0, 0xc0, 0xc0, 0xd0, 0xd0};
@@ -329,6 +371,8 @@ static void test_stretch_and_box(void) {
   /* clipped on the left, then mirrored and clipped on the right */
   surface(&sa, 8, 1, SAF_BLIT_SCREEN32, 0);
   saf_blit_state_init(&st, &sa.d);
+  modes_13(&st);
+  st.flags = SAF_BLIT_FAST_STRETCH;
   saf_blit_rect c = R(3, 0, 5, 1);
   saf_blit_clip(&st, &c);
   saf_blit_stretch(&st, &sa.d, &s, &dr, NULL, 0);
@@ -336,6 +380,7 @@ static void test_stretch_and_box(void) {
         at(&sa, 7, 0) == 0xff0000d0u);
   surface(&sa, 8, 1, SAF_BLIT_SCREEN32, 0);
   saf_blit_state_init(&st, &sa.d);
+  modes_13(&st);
   c = R(0, 0, 5, 1);
   saf_blit_clip(&st, &c);
   saf_blit_stretch(&st, &sa.d, &s, &dr, NULL, 1);
@@ -345,9 +390,57 @@ static void test_stretch_and_box(void) {
   saf_blit_rect src3 = R(0, 0, 3, 1);
   surface(&sa, 2, 1, SAF_BLIT_SCREEN32, 0);
   saf_blit_state_init(&st, &sa.d);
+  modes_13(&st);
+  st.flags = SAF_BLIT_FAST_STRETCH;
   saf_blit_rect d2 = R(0, 0, 2, 1);
   saf_blit_stretch(&st, &sa.d, &s, &d2, &src3, 0);
   CHECK(at(&sa, 0, 0) == 0xff0000a0u && at(&sa, 1, 0) == 0xff0000b0u);
+  /* four into three, steps of 4/3: the default reads in the middle of each step, the shipped
+   * framework at its end, 1.3 at its start; mirrored, the same pixels from the right */
+  surface(&sa, 3, 1, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  st.flags = SAF_BLIT_FAST_STRETCH;
+  saf_blit_rect d3 = R(0, 0, 3, 1);
+  saf_blit_stretch(&st, &sa.d, &s, &d3, NULL, 0);
+  CHECK(at(&sa, 0, 0) == 0xff0000a0u && at(&sa, 1, 0) == 0xff0000b0u && at(&sa, 2, 0) == 0xff0000d0u);
+  saf_blit_stretch(&st, &sa.d, &s, &d3, NULL, 1);
+  CHECK(at(&sa, 0, 0) == 0xff0000d0u && at(&sa, 1, 0) == 0xff0000b0u && at(&sa, 2, 0) == 0xff0000a0u);
+  st.sample = SAF_BLIT_SAMPLE_SHIPPED;
+  saf_blit_stretch(&st, &sa.d, &s, &d3, NULL, 0);
+  CHECK(at(&sa, 0, 0) == 0xff0000b0u && at(&sa, 1, 0) == 0xff0000c0u && at(&sa, 2, 0) == 0xff0000d0u);
+  st.sample = SAF_BLIT_SAMPLE_13;
+  saf_blit_stretch(&st, &sa.d, &s, &d3, NULL, 0);
+  CHECK(at(&sa, 0, 0) == 0xff0000a0u && at(&sa, 1, 0) == 0xff0000b0u && at(&sa, 2, 0) == 0xff0000c0u);
+  /* the shipped walk's last read in a row is one past the rect: here the start of the next
+   * row, and past the end of the source the row's own last pixel */
+  static const uint32_t two_rows[4] = {0xff000001u, 0xff000002u, 0xff000003u, 0xff000004u};
+  saf_blit_source tr = sprite(2, 2, two_rows);
+  surface(&sa, 2, 2, SAF_BLIT_SCREEN32, 0);
+  saf_blit_state_init(&st, &sa.d);
+  st.flags = SAF_BLIT_FAST_STRETCH;
+  st.sample = SAF_BLIT_SAMPLE_SHIPPED;
+  saf_blit_rect d22 = R(0, 0, 2, 2);
+  saf_blit_stretch(&st, &sa.d, &tr, &d22, NULL, 0);
+  CHECK(at(&sa, 0, 0) == 0xff000002u && at(&sa, 1, 0) == 0xff000003u && at(&sa, 0, 1) == 0xff000004u &&
+        at(&sa, 1, 1) == 0xff000004u);
+
+  /* the filtered stretch: an opaque grey comes out grey in every mode, growing and shrinking,
+   * on a display and in an empty image with alpha */
+  static uint32_t grey[36];
+  for (int i = 0; i < 36; i++) grey[i] = 0xff808080u;
+  saf_blit_source g6 = sprite(6, 6, grey);
+  for (int mode = SAF_BLIT_FILTER_PREMUL; mode <= SAF_BLIT_FILTER_13; mode++) {
+    for (int k = 0; k < 2; k++) {
+      for (int big = 0; big < 2; big++) {
+        surface(&sa, big ? 13 : 4, big ? 9 : 5, k ? SAF_BLIT_IMAGE32 : SAF_BLIT_SCREEN32, 0);
+        saf_blit_state_init(&st, &sa.d);
+        st.filter = (uint8_t)mode;
+        saf_blit_rect whole = R(0, 0, sa.d.w, sa.d.h);
+        saf_blit_stretch(&st, &sa.d, &g6, &whole, NULL, 0);
+        CHECK(all_grey(&sa, 0x80));
+      }
+    }
+  }
 
   /* nine-slice: a 3 by 3 source into 5 by 4 */
   uint32_t nine[9];
@@ -389,6 +482,7 @@ static void test_lines_and_polys(void) {
   /* level line: a fill */
   surface(&sa, 6, 1, SAF_BLIT_SCREEN32, 0);
   saf_blit_state_init(&st, &sa.d);
+  modes_13(&st);
   saf_blit_line(&st, &sa.d, 4, 0, 1, 0);
   CHECK(count_not(&sa, 0) == 4 && at(&sa, 1, 0) == 0x00fefefeu && at(&sa, 4, 0) && !at(&sa, 5, 0));
 
@@ -468,7 +562,7 @@ static void test_matrix_and_triangles(void) {
   CHECK(count_not(&sa, 0) == 0);
 }
 
-/* ---- against 1.3 -------------------------------------------------------------------------- */
+/* ---- against the goldens ------------------------------------------------------------------ */
 
 #define SRC_MAX_PIXELS (24 * 11)
 
@@ -619,8 +713,31 @@ static uint32_t get32(const uint8_t* p) {
 
 static uint8_t file[2u << 20];
 
-/* One golden file: the blit cases (xform 0) or the rotated, matrix and triangle ones (xform 1). */
-static void test_goldens(const char* path, int xform) {
+/* A golden file and the modes saf_blit draws its cases with. */
+typedef struct GoldenSet {
+  const char* path;
+  const char* drawn_by; /* for messages: who drew the file */
+  int xform;            /* the blit cases (0) or the rotated, matrix and triangle ones (1) */
+  uint8_t arith, filter, sample;
+  int shipped_code;     /* drawn by the shipped framework's code */
+} GoldenSet;
+
+/* Why the shipped framework draws a case differently from every mode saf_blit has, or NULL.
+ * It has no MemoryImage line code, so sloped lines into an image with alpha are drawn as on a
+ * display, and its additive 32-bit line steps two rows at a time when it's steep. */
+static const char* shipped_outside_modes(const GoldenScene* scene, int v, int k) {
+  int lines = 0;
+  for (const GoldenOp* op = scene->ops; op->op != GOLDEN_END; op++) lines |= op->op == GOLDEN_LINE;
+  if (!lines) return NULL;
+  if (k == GOLDEN_IMAGE32) return "lines into an image with alpha";
+  if (k == GOLDEN_SCREEN32 && golden_variants[v].additive) return "steep additive lines";
+  return NULL;
+}
+
+/* One golden file. */
+static void test_goldens(const GoldenSet* set) {
+  const char* path = set->path;
+  int xform = set->xform;
   FILE* f = fopen(path, "rb");
   if (!f) {
     printf("FAILED: can't open %s (tools/goldens/make_goldens.sh makes it)\n", path);
@@ -645,10 +762,16 @@ static void test_goldens(const char* path, int xform) {
   int compared = 0, differing = 0, known = 0;
   for (int s = 0; s < scenes; s++) {
     const char* name = xform ? golden_xform_scenes[s].name : golden_scenes[s].name;
-    int known_diff = xform ? 0 : golden_scenes[s].known_diff;
-    int known_pixels = 0, known_cases = 0;
+    int scene_known = xform ? 0 : golden_scenes[s].known_diff;
+    int known_pixels = 0, known_cases = 0, known_seen = 0;
+    const char* why = NULL;
+    const char* why2 = NULL;
     for (int v = 0; v < GOLDEN_VARIANTS; v++) {
       for (int k = 0; k < GOLDEN_KINDS; k++, p += case_bytes) {
+        const char* outside = !xform && set->shipped_code ? shipped_outside_modes(&golden_scenes[s], v, k) : NULL;
+        int known_diff = scene_known || outside;
+        if (outside && !why) why = outside;
+        else if (outside && outside != why) why2 = outside;
         if (get32(p) != (uint32_t)s || get32(p + 4) != (uint32_t)v || get32(p + 8) != (uint32_t)k) {
           printf("FAILED: %s holds the cases out of order\n", path);
           failures++;
@@ -661,6 +784,9 @@ static void test_goldens(const char* path, int xform) {
         st.color = golden_variants[v].color;
         st.draw_mode = golden_variants[v].additive ? SAF_BLIT_ADDITIVE : SAF_BLIT_NORMAL;
         st.flags = golden_variants[v].colorize ? SAF_BLIT_COLORIZE : 0;
+        st.arith = set->arith;
+        st.filter = set->filter;
+        st.sample = set->sample;
         if (xform) golden_xform_draw(&st, &sa.d, &golden_xform_scenes[s], sources);
         else golden_draw(&st, &sa.d, &golden_scenes[s], sources);
         int bad = 0;
@@ -669,12 +795,13 @@ static void test_goldens(const char* path, int xform) {
             uint32_t want = get32(p + 12 + 4u * (uint32_t)(y * GOLDEN_W + x)), got = at(&sa, x, y);
             if (want == got) continue;
             if (bad++ < 3 && !known_diff)
-              printf("FAILED golden \"%s\", variant %d, %s: (%d,%d) is %08x, 1.3 drew %08x\n", name, v, kinds[k],
-                     (int)x, (int)y, (unsigned)got, (unsigned)want);
+              printf("FAILED golden \"%s\", variant %d, %s: (%d,%d) is %08x, %s drew %08x\n", name, v, kinds[k],
+                     (int)x, (int)y, (unsigned)got, set->drawn_by, (unsigned)want);
           }
         }
         if (known_diff) {
           known++;
+          known_seen++;
           known_pixels += bad;
           known_cases += bad != 0;
           continue;
@@ -687,13 +814,26 @@ static void test_goldens(const char* path, int xform) {
         }
       }
     }
-    if (known_diff)
-      printf("known difference \"%s\": %d pixels differ, in %d of %d cases\n", name, known_pixels, known_cases,
-             GOLDEN_VARIANTS * GOLDEN_KINDS);
+    if (known_seen)
+      printf("  %s: known difference \"%s\"%s%s%s%s%s: %d pixels differ, in %d of %d cases\n", set->drawn_by, name,
+             why ? " (" : "", why ? why : "", why2 ? ", " : "", why2 ? why2 : "", why ? ")" : "", known_pixels,
+             known_cases, known_seen);
   }
-  printf("%s goldens: %d cases compared, %d differ; %d known-difference cases not compared\n", xform ? "xform" : "blit",
-         compared, differing, known);
+  printf("%s, %s: %d cases compared, %d differ; %d known-difference cases not compared\n", set->drawn_by,
+         xform ? "xform" : "blit", compared, differing, known);
 }
+
+static const GoldenSet golden_sets[] = {
+    {SAF_BLIT_GOLDEN_DIR "/saf13_blit.bin", "1.3", 0, SAF_BLIT_ARITH_13, SAF_BLIT_FILTER_13, SAF_BLIT_SAMPLE_13, 0},
+    {SAF_BLIT_GOLDEN_DIR "/saf13_xform.bin", "1.3", 1, SAF_BLIT_ARITH_13, SAF_BLIT_FILTER_13, SAF_BLIT_SAMPLE_13, 0},
+    {SAF_BLIT_GOLDEN_DIR "/shipped_blit.bin", "the shipped framework", 0, SAF_BLIT_ARITH_SHIPPED,
+     SAF_BLIT_FILTER_SHIPPED, SAF_BLIT_SAMPLE_SHIPPED, 1},
+    {SAF_BLIT_GOLDEN_DIR "/default_blit.bin", "the defaults' reference", 0, SAF_BLIT_ARITH_SHIPPED,
+     SAF_BLIT_FILTER_PREMUL, SAF_BLIT_SAMPLE_CENTER, 1},
+    /* the rotated, matrix and triangle draws don't depend on the modes */
+    {SAF_BLIT_GOLDEN_DIR "/saf13_xform.bin", "1.3, with the default modes", 1, SAF_BLIT_ARITH_SHIPPED,
+     SAF_BLIT_FILTER_PREMUL, SAF_BLIT_SAMPLE_CENTER, 0},
+};
 
 int main(void) {
   test_state();
@@ -704,8 +844,7 @@ int main(void) {
   test_lines_and_polys();
   test_rotated();
   test_matrix_and_triangles();
-  test_goldens(SAF_BLIT_GOLDENS, 0);
-  test_goldens(SAF_BLIT_XFORM_GOLDENS, 1);
+  for (size_t i = 0; i < sizeof golden_sets / sizeof golden_sets[0]; i++) test_goldens(&golden_sets[i]);
   if (failures) printf("%d checks failed\n", failures);
   else printf("saf_blit: all checks passed\n");
   return failures ? 1 : 0;

@@ -1,11 +1,12 @@
-/* The drawing cases compared against SexyAppFramework 1.3. tools/goldens/host.cpp draws them
- * with 1.3's own code and writes the pixels to testdata/goldens/saf13_blit.bin; test_saf_blit.c
- * draws them with saf_blit and compares. This header is plain C so that both can include it,
+/* The drawing cases compared against SexyAppFramework. tools/goldens/host.cpp draws them with
+ * 1.3's own code and with the shipped framework's, and writes the pixels to the files in
+ * testdata/goldens; test_saf_blit.c draws them with saf_blit and compares. This header is plain C so that both can include it,
  * and everything in it is made up: synthetic images from a hash, and a list of draw calls.
  *
  * Copied from the Sandbox core's test/golden_cases.h at commit 5056e67, which is the version
- * its src/graphics.c at that commit is checked against. Only the comments changed; the scenes,
- * the hash and the file magic are the same, so the goldens are interchangeable.
+ * its src/graphics.c at that commit is checked against. The hash, the sources and the first
+ * fourteen scenes are the same; the scenes after them were added here, for the stretch modes,
+ * and the file version went to 2 with them.
  *
  * Every scene is drawn once per variant (the colour, draw mode and colorize setting) and once
  * per destination kind, in that nesting, onto a fresh destination filled from the hash. */
@@ -17,7 +18,7 @@
 #define GOLDEN_W 40
 #define GOLDEN_H 32
 #define GOLDEN_MAGIC 0x47584253u /* "SBXG" read as a little-endian word */
-#define GOLDEN_VERSION 1u
+#define GOLDEN_VERSION 2u
 
 /* Destinations, in the order the 1.3 DDImage code tells them apart. */
 enum {
@@ -229,7 +230,7 @@ static const GoldenScene golden_scenes[] = {
       {GOLDEN_STRETCH_MIR, {GOLDEN_SRC_PAL, -5, -2, 17, 9, 1, 1, 10, 8}},
       {GOLDEN_END, {0}}}},
     {"filtered stretches",
-     1,
+     0,
      {{GOLDEN_STRETCH, {GOLDEN_SRC_ALPHA, 1, 1, 30, 20, 0, 0, 0, 0}},
       {GOLDEN_STRETCH, {GOLDEN_SRC_OPAQUE, 25, 12, 6, 5, 0, 0, 0, 0}},
       {GOLDEN_END, {0}}}},
@@ -258,6 +259,38 @@ static const GoldenScene golden_scenes[] = {
     {"clipped line on a whole number",
      1,
      {{GOLDEN_TRANSLATE, {5, 4}}, {GOLDEN_CLIP, {3, 3, 20, 15}}, {GOLDEN_LINE, {-3, -3, 30, 25}}, {GOLDEN_END, {0}}}},
+    /* clipped, so the filter starts from a fractional source rect; one axis shrinking and the
+     * other growing; and a cel whose enlarge reads the column past it */
+    {"filtered stretches, clipped",
+     0,
+     {{GOLDEN_STRETCH, {GOLDEN_SRC_TRANS, -7, 15, 25, 20, 2, 1, 9, 7}},
+      {GOLDEN_STRETCH, {GOLDEN_SRC_PAL, 22, 3, 8, 26, 0, 0, 0, 0}},
+      {GOLDEN_STRETCH, {GOLDEN_SRC_STRIP, 30, -4, 14, 7, 8, 0, 8, 8}},
+      {GOLDEN_STRETCH, {GOLDEN_SRC_ALPHA, 3, 24, 5, 3, 0, 0, 0, 0}},
+      {GOLDEN_STRETCH, {GOLDEN_SRC_BOX, 14, 26, 9, 9, 0, 0, 0, 0}},
+      {GOLDEN_END, {0}}}},
+    {"translated and clipped, filtered",
+     0,
+     {{GOLDEN_TRANSLATE, {5, 4}},
+      {GOLDEN_CLIP, {3, 3, 20, 15}},
+      {GOLDEN_FILL, {0, 0, 10, 30}},
+      {GOLDEN_BLIT, {GOLDEN_SRC_ALPHA, 12, 0, 0, 0, 0, 0}},
+      {GOLDEN_STRETCH, {GOLDEN_SRC_OPAQUE, 15, 8, 20, 12, 0, 0, 0, 0}},
+      {GOLDEN_STRETCH, {GOLDEN_SRC_ALPHA, -4, 1, 16, 9, 0, 0, 0, 0}},
+      {GOLDEN_STRETCH_MIR, {GOLDEN_SRC_ALPHA, 6, 9, 9, 7, 0, 0, 0, 0}},
+      {GOLDEN_END, {0}}}},
+    /* Steps that divide the source width exactly, where the shipped walk's last read in a row is
+     * one past the rect: in the first and third the next cel, in the second the next row. The
+     * first three are opaque and unclipped, so they show the source pixels each one reads. */
+    {"fast stretches, exact steps",
+     0,
+     {{GOLDEN_FAST, {1}},
+      {GOLDEN_STRETCH, {GOLDEN_SRC_OPAQUE, 1, 1, 12, 10, 0, 0, 6, 5}},
+      {GOLDEN_STRETCH, {GOLDEN_SRC_OPAQUE, 1, 14, 26, 10, 0, 0, 13, 5}},
+      {GOLDEN_STRETCH_MIR, {GOLDEN_SRC_OPAQUE, 15, 1, 12, 10, 0, 0, 6, 5}},
+      {GOLDEN_STRETCH, {GOLDEN_SRC_ALPHA, 28, 12, 11, 19, 0, 0, 0, 0}},
+      {GOLDEN_STRETCH, {GOLDEN_SRC_STRIP, 30, 1, 8, 4, 8, 0, 8, 8}},
+      {GOLDEN_END, {0}}}},
 };
 #define GOLDEN_SCENES ((int)(sizeof golden_scenes / sizeof golden_scenes[0]))
 

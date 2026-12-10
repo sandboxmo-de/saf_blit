@@ -1,46 +1,49 @@
 # Sources
 
-## saf13_blit.bin
+Every file here holds pixels drawn by PopCap's own SexyAppFramework code, compiled on the host by
+`tools/goldens/make_goldens.sh`, for synthetic images made from a hash. No PopCap art is in them,
+and no PopCap source text is in this repo: `tools/goldens/extract.py` copies the functions the
+host needs out of the user's own framework sources into a git-ignored build folder at generation
+time. The code that draws is `Graphics.cpp`, `Image.cpp`, `MemoryImage.cpp`, `DDImage.cpp` and
+their `DDI_*.inc` and `MI_*.inc` files, plus, for the xform file, `BltRotatedHelper.inc`, the
+software triangle renderer (`SWTri.cpp` and its `SWTri_*.cpp` files) and `SexyMatrix.cpp`.
 
-The pixels SexyAppFramework 1.3's own drawing code draws for the cases in
-`test/golden_cases.h`, on synthetic images made from a hash. No PopCap art is in it, and no
-PopCap source text is in this repo: the code that drew it is the SDK's `Graphics.cpp`,
-`Image.cpp`, `MemoryImage.cpp`, `DDImage.cpp` and their `DDI_*.inc` and `MI_*.inc` files, which
-`tools/goldens/extract.py` copies out of the user's own SDK into a git-ignored build folder at
-generation time.
+All four were made on 2026-12-09, on arm64 macOS, with
 
-This copy came from the Sandbox core (`testdata/popcap/goldens/saf13_blit.bin`, where it's
-untracked), made there on 2026-12-08 by its `tools/popcap_goldens/make_goldens.sh` from the
-1.3 SDK drop at
+    SANITIZE=1 tools/goldens/make_goldens.sh \
+        <1.30 SDK>/source/SexyAppFramework \
+        <later SAF tree>/SexyAppFramework
 
-    <1.30 SDK>/source/SexyAppFramework
+and the sanitized hosts wrote the same bytes.
 
-It was regenerated here on 2026-12-09 with
+| File | Drawn by | SHA-1 |
+|---|---|---|
+| `saf13_blit.bin` | 1.3 (the SDK drop) | `3862a60ce7f5ab573155765afbeb32ce4a1b9765` |
+| `saf13_xform.bin` | 1.3 (the SDK drop) | `e944f6d35ae7ddad73cad0344e8a3baab2941db9` |
+| `shipped_blit.bin` | the decomp's tree at `SAF_VERSION` 0x000610 | `ef71361d301180a45f397c260c6b8188368ded5f` |
+| `default_blit.bin` | the same, with extract.py's `premultiplied` and `center` changes | `38cde5ce105c01957a6998422a263877c8162272` |
 
-    tools/goldens/make_goldens.sh <1.30 SDK>/source/SexyAppFramework
+`tools/goldens/check_references.py ~/Desktop/projects/os/sandbox` passed on the same day: the
+filtered stretches into an image with alpha match the Sandbox core's `filtered_stretch.py`
+(31eb703) on all 14 cases, shipped and premultiplied, and the fast stretches of "fast stretches,
+exact steps" match its `offset_report.py` `sample()` (9ef98ba) in all three modes.
 
-and came out byte-identical (SHA-1 `8c2d0b29eb2b05eef4e96d4d6d0b24e9e645b89f`). It still was
-after the rotated cases were added to the host on the same day.
+## saf13_blit.bin, shipped_blit.bin, default_blit.bin
 
-Format: three little-endian words (magic "SBXG", version, count), then per case three words
-(scene, variant, destination kind) and `GOLDEN_W * GOLDEN_H` pixel words, row by row. A 565
-pixel is the low half of its word. The cases run scene by scene, then variant, then
-destination kind, in the order `golden_cases.h` lists them.
+The cases of `test/golden_cases.h`. Format: three little-endian words (magic "SBXG", version 2,
+count), then per case three words (scene, variant, destination kind) and `GOLDEN_W * GOLDEN_H`
+pixel words, row by row. A 565 pixel is the low half of its word. The cases run scene by scene,
+then variant, then destination kind, in the order `golden_cases.h` lists them.
+
+The first fourteen scenes are the Sandbox core's, and their pixels in `saf13_blit.bin` are the
+same bytes as the version 1 file the Sandbox core made on 2026-12-08
+(`testdata/popcap/goldens/saf13_blit.bin` there, SHA-1
+`8c2d0b29eb2b05eef4e96d4d6d0b24e9e645b89f`); the last three were added here for the stretch
+modes.
 
 ## saf13_xform.bin
 
-The pixels 1.3 draws for the cases in `test/golden_xform_cases.h`: rotated blits, blits at
-fractional positions, and matrix and triangle draws, on the same synthetic sources and
-destinations. The code that drew it is the SDK's `Graphics.cpp`, `MemoryImage.cpp` and
-`DDImage.cpp` again, with `BltRotatedHelper.inc` and its `DDI_BltRotated*.inc` and
-`MI_BltRotated*.inc` files, the software triangle renderer (`SWTri.cpp` and its `SWTri_*.cpp`
-files) and `SexyMatrix.cpp`.
-
-Made here on 2026-12-09 with
-
-    tools/goldens/make_goldens.sh <1.30 SDK>/source/SexyAppFramework
-
-which writes both files. The host ran on arm64 macOS, built
-with `-ffp-contract=off`; DIFFERENCES.md says what an x87 build could change.
-
-Format: as `saf13_blit.bin`, with the magic "SBXF" and the cases of `golden_xform_cases.h`.
+The cases of `test/golden_xform_cases.h`: rotated blits, blits at fractional positions, and
+matrix and triangle draws, on the same synthetic sources and destinations. Only 1.3 draws these
+here. The host was built with `-ffp-contract=off`; DIFFERENCES.md says what an x87 build could
+change. Format: as above, with the magic "SBXF" and the cases of `golden_xform_cases.h`.

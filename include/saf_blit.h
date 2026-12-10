@@ -5,8 +5,10 @@
  *
  * Everything works on memory the caller owns. A drawing call reads the state and the source,
  * writes the destination's pixels and keeps nothing: there are no globals, nothing is
- * allocated, and only integer arithmetic is used. Where the pixels differ from 1.3 on purpose,
- * and what 1.3 can do that this can't, is in DIFFERENCES.md.
+ * allocated. The fills, lines, blits and fast stretches use integer arithmetic only; the
+ * filtered stretch and the rotated, matrix and triangle draws set up in floating point, as 1.3
+ * does. Where the pixels differ from 1.3 on purpose, and what 1.3 can do that this can't, is in
+ * DIFFERENCES.md.
  *
  * Destinations. 1.3 picks its arithmetic from the destination, and the caller has to make the
  * same choice through saf_blit_dest::kind:
@@ -89,20 +91,77 @@ enum {
 };
 
 #define SAF_BLIT_COLORIZE 0x1u     /* image draws are multiplied by the colour, alpha included */
-#define SAF_BLIT_FAST_STRETCH 0x2u /* 1.3's SetFastStretch; every stretch here is nearest anyway */
+#define SAF_BLIT_FAST_STRETCH 0x2u /* 1.3's SetFastStretch: stretches nearest-pixel, unfiltered */
 #define SAF_BLIT_LINEAR_BLEND 0x4u /* 1.3's SetLinearBlend: matrix and triangle draws filter */
+
+/* Arithmetic, for saf_blit_state::arith. Where 1.3 and the framework Insaniquarium shipped
+ * with (PopCap's state of 2004-08) round differently, this picks which one to follow:
+ *   - 32-bit fills, and the polygons and level or upright lines drawn as fills. The shipped
+ *     framework adds each channel's mask as a round term to an opaque fill (so 255 stays 255)
+ *     and rounds a translucent one with 0x80. 1.3 has no round term for an opaque fill, which
+ *     makes every nonzero channel one step dark, and rounds a translucent one with 0x7f. An
+ *     image with alpha takes MemoryImage::FillRect, which truncates differently in the two.
+ *   - Alpha blits onto a 565 display without a color or with a grey one, and blits of either
+ *     kind into an image with alpha. 1.3 takes OPTIMIZE_SOFTWARE_DRAWING short cuts there (two
+ *     channels blended in one word, the 565 factors cut to 5 bits); the shipped framework blends
+ *     with full 8-bit factors one channel at a time.
+ * Nothing else depends on it. */
+enum {
+  SAF_BLIT_ARITH_SHIPPED = 0, /* the shipped framework's rounding; the default */
+  SAF_BLIT_ARITH_13 = 1       /* 1.3's */
+};
+
+/* The filtered stretch, for saf_blit_state::filter: a stretch with SAF_BLIT_FAST_STRETCH off
+ * that isn't mirrored. All three filter the way MemoryImage::SlowStretchBlt does, averaging the
+ * pixels each destination pixel covers when shrinking and blending between neighbors when
+ * enlarging; they differ in how alpha and color are combined.
+ *   - SAF_BLIT_FILTER_PREMUL weights each pixel's color by its alpha while averaging and divides
+ *     the alpha back out when it stores the result, so transparent pixels add no color and alpha
+ *     is applied once. No PopCap framework does this; it's saf_blit's own, and the default.
+ *   - SAF_BLIT_FILTER_SHIPPED is the shipped framework's: color and alpha are averaged on their
+ *     own, so color bleeds in from transparent pixels at the edges, and alpha is applied once.
+ *   - SAF_BLIT_FILTER_13 is 1.3's: the same averages, but the stored color is multiplied by the
+ *     alpha, so on a display, where the blit multiplies by alpha again, it's applied twice.
+ * On a display the result is blitted with the color and draw mode, as 1.3 blits the temporary
+ * image it filters into. On a SAF_BLIT_IMAGE32 destination it's blended straight into the
+ * image, and the color and draw mode are ignored, as MemoryImage::StretchBlt ignores them. */
+enum {
+  SAF_BLIT_FILTER_PREMUL = 0,  /* premultiplied while averaging; the default */
+  SAF_BLIT_FILTER_SHIPPED = 1, /* the shipped framework's */
+  SAF_BLIT_FILTER_13 = 2       /* 1.3's */
+};
+
+/* Where the fast (nearest-pixel) stretch samples, for saf_blit_state::sample. Both frameworks
+ * walk the source in 16.16 steps of src / dst from the source rect's left and top edges.
+ *   - SAF_BLIT_SAMPLE_CENTER reads at the middle of each step along both axes, which is where a
+ *     GPU's nearest filtering reads. Neither framework does this; it's the default.
+ *   - SAF_BLIT_SAMPLE_SHIPPED steps before it reads along a row, so every pixel reads one step
+ *     to the right of 1.3's and the last one in a row reads one pixel past the source rect: the
+ *     next cel, or the first pixel of the next row. Rows read where 1.3's do.
+ *   - SAF_BLIT_SAMPLE_13 reads at the start of each step along both axes.
+ * A mirrored stretch walks the same source pixels from the destination's right edge. */
+enum {
+  SAF_BLIT_SAMPLE_CENTER = 0,  /* the middle of each step; the default */
+  SAF_BLIT_SAMPLE_SHIPPED = 1, /* the shipped framework's */
+  SAF_BLIT_SAMPLE_13 = 2       /* 1.3's */
+};
 
 typedef struct saf_blit_state {
   int32_t tx, ty;     /* translation, added to every coordinate a draw call takes */
   saf_blit_rect clip; /* in the destination's pixels */
   uint32_t color;     /* 0xAARRGGBB; fills and lines always use it, images with COLORIZE */
   uint8_t draw_mode;  /* SAF_BLIT_NORMAL or SAF_BLIT_ADDITIVE */
-  uint8_t flags;      /* SAF_BLIT_COLORIZE, SAF_BLIT_FAST_STRETCH */
-  uint8_t reserved[2];
+  uint8_t flags;      /* SAF_BLIT_COLORIZE, SAF_BLIT_FAST_STRETCH, SAF_BLIT_LINEAR_BLEND */
+  uint8_t arith;      /* SAF_BLIT_ARITH_* */
+  uint8_t filter;     /* SAF_BLIT_FILTER_* */
+  uint8_t sample;     /* SAF_BLIT_SAMPLE_* */
+  uint8_t reserved[3];
 } saf_blit_state;
 
 /* The state a new 1.3 Graphics has: no translation, the clip on the whole destination, opaque
- * white, normal mode, no flags. dest NULL gives an empty clip. */
+ * white, normal mode, no flags; and the default modes, SAF_BLIT_ARITH_SHIPPED,
+ * SAF_BLIT_FILTER_PREMUL and SAF_BLIT_SAMPLE_CENTER, which aren't 1.3's. For 1.3's pixels set
+ * all three to their _13 values. dest NULL gives an empty clip. */
 void saf_blit_state_init(saf_blit_state* st, const saf_blit_dest* dest);
 
 void saf_blit_translate(saf_blit_state* st, int32_t dx, int32_t dy);
@@ -150,8 +209,10 @@ void saf_blit_blit_mirror(const saf_blit_state* st, const saf_blit_dest* dst, co
 void saf_blit_blit_cel(const saf_blit_state* st, const saf_blit_dest* dst, const saf_blit_source* src, int32_t x,
                        int32_t y, int32_t cols, int32_t rows, int32_t cel);
 /* Graphics::DrawImage and DrawImageMirror with a destination rect: src_rect scaled to fill
- * dst_rect, flipped left to right when mirror isn't 0. Always nearest pixel with the display
- * arithmetic, as 1.3's fast stretch draws; see DIFFERENCES.md for the filtered one. */
+ * dst_rect, flipped left to right when mirror isn't 0. With SAF_BLIT_FAST_STRETCH set, and
+ * always when mirrored, it's 1.3's fast stretch: nearest pixel, sampled as st->sample says, with
+ * the display arithmetic on every destination kind. Otherwise it's the filtered stretch, as
+ * st->filter says; that one sets up its filter in doubles, as 1.3 does. */
 void saf_blit_stretch(const saf_blit_state* st, const saf_blit_dest* dst, const saf_blit_source* src,
                       const saf_blit_rect* dst_rect, const saf_blit_rect* src_rect, int mirror);
 /* Graphics::DrawImageBox: src_rect split in thirds each way, the corners drawn as they are and
