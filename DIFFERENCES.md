@@ -273,6 +273,14 @@ display surface (`SAF_BLIT_SCREEN32`).
 - A matrix or triangle draw never writes outside the destination. 1.3's clipping keeps it
   inside the clip rect in every case seen, so this is only a guard. A triangle the clip cuts
   down to one or two points draws nothing; 1.3 would go on to read vertices it never set.
+- A sloped line leaves out pixels outside the clip. 1.3's DrawLineClipHelper clips in x and then
+  finds the y end again on the whole line, which can put that end back outside the clip in x. A
+  shallow line ending just below the clip's last row then steps along a row past the clip's
+  right edge, and past the end of the image. The pixels 1.3 draws inside the clip are the same.
+  A level or upright line's fill is cut to the clip for the same reason.
+- Coordinates and translations near the ends of the int32 range draw nothing where the sum
+  would overflow, and a rect's far edge is worked out in 64 bits. 1.3 adds them in 32 bits and
+  can wrap into the other end of the range.
 
 ## Notes on the golden host
 

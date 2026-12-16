@@ -45,20 +45,32 @@
 
 /* ---- rects -------------------------------------------------------------------------------- */
 
-/* SAF's Rect::Intersection: an empty result is (0, 0, 0, 0). */
+/* SAF's Rect::Intersection: an empty result is (0, 0, 0, 0). The far edges are worked out in 64
+ * bits, so a rect near the ends of the int32 range can't wrap around into the other one. */
 static saf_blit_rect isect(saf_blit_rect a, saf_blit_rect b) {
-  int32_t x1 = a.x > b.x ? a.x : b.x;
-  int32_t y1 = a.y > b.y ? a.y : b.y;
-  int32_t ax2 = a.x + a.w, bx2 = b.x + b.w, ay2 = a.y + a.h, by2 = b.y + b.h;
-  int32_t x2 = ax2 < bx2 ? ax2 : bx2;
-  int32_t y2 = ay2 < by2 ? ay2 : by2;
+  int64_t x1 = a.x > b.x ? a.x : b.x;
+  int64_t y1 = a.y > b.y ? a.y : b.y;
+  int64_t ax2 = (int64_t)a.x + a.w, bx2 = (int64_t)b.x + b.w, ay2 = (int64_t)a.y + a.h, by2 = (int64_t)b.y + b.h;
+  int64_t x2 = ax2 < bx2 ? ax2 : bx2;
+  int64_t y2 = ay2 < by2 ? ay2 : by2;
   saf_blit_rect r = {0, 0, 0, 0};
   if (x2 - x1 < 0 || y2 - y1 < 0) return r;
-  r.x = x1;
-  r.y = y1;
-  r.w = x2 - x1;
-  r.h = y2 - y1;
+  r.x = (int32_t)x1;
+  r.y = (int32_t)y1;
+  r.w = (int32_t)(x2 - x1);
+  r.h = (int32_t)(y2 - y1);
   return r;
+}
+
+/* x + dx as an int32, or 0 in *ok when it doesn't fit. A coordinate that far out is off every
+ * destination, so the callers draw nothing. */
+static int32_t add_ok(int32_t x, int32_t dx, int* ok) {
+  int64_t v = (int64_t)x + dx;
+  if (v < INT32_MIN || v > INT32_MAX) {
+    *ok = 0;
+    return 0;
+  }
+  return (int32_t)v;
 }
 
 static saf_blit_rect rect(int32_t x, int32_t y, int32_t w, int32_t h) {
@@ -68,6 +80,13 @@ static saf_blit_rect rect(int32_t x, int32_t y, int32_t w, int32_t h) {
   r.w = w;
   r.h = h;
   return r;
+}
+
+/* r moved by (dx, dy), or an empty rect when it would leave the int32 range. */
+static saf_blit_rect moved(const saf_blit_rect* r, int32_t dx, int32_t dy) {
+  int ok = 1;
+  int32_t x = add_ok(r->x, dx, &ok), y = add_ok(r->y, dy, &ok);
+  return ok ? rect(x, y, r->w, r->h) : rect(0, 0, 0, 0);
 }
 
 static saf_blit_rect dest_whole(const saf_blit_dest* d) { return d ? rect(0, 0, d->w, d->h) : rect(0, 0, 0, 0); }
@@ -93,12 +112,12 @@ void saf_blit_translate(saf_blit_state* st, int32_t dx, int32_t dy) {
 
 void saf_blit_clip(saf_blit_state* st, const saf_blit_rect* r) {
   if (!st || !r) return;
-  st->clip = isect(st->clip, rect(r->x + st->tx, r->y + st->ty, r->w, r->h));
+  st->clip = isect(st->clip, moved(r, st->tx, st->ty));
 }
 
 void saf_blit_set_clip(saf_blit_state* st, const saf_blit_dest* dest, const saf_blit_rect* r) {
   if (!st || !r) return;
-  st->clip = isect(dest_whole(dest), rect(r->x + st->tx, r->y + st->ty, r->w, r->h));
+  st->clip = isect(dest_whole(dest), moved(r, st->tx, st->ty));
 }
 
 void saf_blit_clear_clip(saf_blit_state* st, const saf_blit_dest* dest) {
@@ -336,7 +355,7 @@ void saf_blit_fill_rect(const saf_blit_state* st, const saf_blit_dest* dst, cons
   Dst d;
   saf_blit_rect clip = dst_begin(st, dst, &d);
   if (empty(clip)) return;
-  fill_raw(&d, isect(rect(r->x + st->tx, r->y + st->ty, r->w, r->h), clip), st->color, st->draw_mode, st->arith);
+  fill_raw(&d, isect(moved(r, st->tx, st->ty), clip), st->color, st->draw_mode, st->arith);
 }
 
 void saf_blit_draw_rect(const saf_blit_state* st, const saf_blit_dest* dst, const saf_blit_rect* r) {
@@ -358,7 +377,7 @@ void saf_blit_clear_rect(const saf_blit_state* st, const saf_blit_dest* dst, con
   Dst d;
   saf_blit_rect clip = dst_begin(st, dst, &d);
   if (empty(clip)) return;
-  saf_blit_rect dr = isect(rect(r->x + st->tx, r->y + st->ty, r->w, r->h), clip);
+  saf_blit_rect dr = isect(moved(r, st->tx, st->ty), clip);
   for (int32_t y = dr.y; y < dr.y + dr.h; y++) {
     if (d.kind == SAF_BLIT_SCREEN16) memset(row16(&d, y) + dr.x, 0, (size_t)dr.w * 2);
     else memset(row32(&d, y) + dr.x, 0, (size_t)dr.w * 4);
@@ -372,11 +391,13 @@ void saf_blit_clear_rect(const saf_blit_state* st, const saf_blit_dest* dst, con
 typedef struct LinePen {
   int kind, mode;
   uint32_t A, src, oma, rc, gc, bc;
+  saf_blit_rect clip;
 } LinePen;
 
-static void pen_init(LinePen* p, int kind, uint32_t c, int mode) {
+static void pen_init(LinePen* p, int kind, uint32_t c, int mode, saf_blit_rect clip) {
   uint32_t A = CA(c), R = CR(c), G = CG(c), B = CB(c);
   p->kind = kind;
+  p->clip = clip;
   p->mode = mode;
   p->A = A;
   p->oma = 256 - A;
@@ -408,7 +429,10 @@ static void pen_init(LinePen* p, int kind, uint32_t c, int mode) {
   }
 }
 
+/* Pixels outside the pen's clip are left out; clip_line can let the stepping run past it (see
+ * there). */
 static void pen_plot(const LinePen* p, const Dst* d, int32_t x, int32_t y) {
+  if (x < p->clip.x || y < p->clip.y || x - p->clip.x >= p->clip.w || y - p->clip.y >= p->clip.h) return;
   if (p->kind == SAF_BLIT_SCREEN16) {
     uint16_t* q = row16(d, y) + x;
     uint32_t D = *q;
@@ -487,7 +511,11 @@ static LinePt at_y(int32_t x0, int32_t y0, int32_t x1, int32_t y1, int64_t v) {
 /* Graphics::DrawLineClipHelper with exact fractions in place of doubles: x first, then y. An end
  * left of (or above) the clip moves along the line to its edge. An end at or past the right (or
  * bottom) edge moves back to the last pixel column (or row); one that is past the last pixel
- * but short of the edge stays where it is. */
+ * but short of the edge stays where it is.
+ * Moving an end in y finds it again on the whole line, so it can land outside the clip in x: for
+ * a shallow line whose end sits just below the last row, far outside, even past the image. 1.3
+ * does the same. The pixels it steps inside the clip are kept as they are, and the others are
+ * dropped as they're drawn. */
 static int clip_line(saf_blit_rect c, int32_t x0, int32_t y0, int32_t x1, int32_t y1, LinePt* s, LinePt* e) {
   *s = pt_int(x0, y0);
   *e = pt_int(x1, y1);
@@ -617,10 +645,12 @@ void saf_blit_line(const saf_blit_state* st, const saf_blit_dest* dst, int32_t x
   Dst d;
   saf_blit_rect c = dst_begin(st, dst, &d);
   if (empty(c)) return;
-  x0 += st->tx;
-  x1 += st->tx;
-  y0 += st->ty;
-  y1 += st->ty;
+  int ok = 1;
+  x0 = add_ok(x0, st->tx, &ok);
+  x1 = add_ok(x1, st->tx, &ok);
+  y0 = add_ok(y0, st->ty, &ok);
+  y1 = add_ok(y1, st->ty, &ok);
+  if (!ok) return;
   int64_t span_x = (int64_t)x1 - x0, span_y = (int64_t)y1 - y0;
   if (span_x < -LINE_MAX_SPAN || span_x > LINE_MAX_SPAN || span_y < -LINE_MAX_SPAN || span_y > LINE_MAX_SPAN) return;
   LinePt s, e;
@@ -632,7 +662,8 @@ void saf_blit_line(const saf_blit_state* st, const saf_blit_dest* dst, int32_t x
      * sloped-line pixels */
     saf_blit_rect box = rect(sx < ex ? sx : ex, sy < ey ? sy : ey, (sx < ex ? ex - sx : sx - ex) + 1,
                              (sy < ey ? ey - sy : sy - ey) + 1);
-    fill_raw(&d, box, st->color, st->draw_mode, st->arith);
+    /* an end can be outside the clip in x (clip_line) */
+    fill_raw(&d, isect(box, c), st->color, st->draw_mode, st->arith);
     return;
   }
   /* every clipped end is a multiple of 1 / |span_x| or 1 / |span_y| */
@@ -647,7 +678,7 @@ void saf_blit_line(const saf_blit_state* st, const saf_blit_dest* dst, int32_t x
     else if (!opaque) frac_h = FRAC_X;
   }
   LinePen pen;
-  pen_init(&pen, d.kind, st->color, st->draw_mode);
+  pen_init(&pen, d.kind, st->color, st->draw_mode, c);
   line_steps(&pen, &d, s.xn * ks, s.yn * ks, e.xn * ke, e.yn * ke, den, frac_h, frac_v);
 }
 
@@ -1034,8 +1065,10 @@ static void blit_common(const saf_blit_state* st, const saf_blit_dest* dst, cons
   Dst d;
   saf_blit_rect clip = dst_begin(st, dst, &d);
   if (empty(clip)) return;
-  x += st->tx;
-  y += st->ty;
+  int ok = 1;
+  x = add_ok(x, st->tx, &ok);
+  y = add_ok(y, st->ty, &ok);
+  if (!ok) return;
   saf_blit_rect dr = isect(rect(x, y, sr.w, sr.h), clip);
   if (empty(dr)) return;
   saf_blit_rect cs;
@@ -1389,7 +1422,8 @@ void saf_blit_stretch(const saf_blit_state* st, const saf_blit_dest* dst, const 
   Dst d;
   saf_blit_rect clip = dst_begin(st, dst, &d);
   if (empty(clip)) return;
-  saf_blit_rect full = rect(dst_rect->x + st->tx, dst_rect->y + st->ty, dst_rect->w, dst_rect->h);
+  saf_blit_rect full = moved(dst_rect, st->tx, st->ty);
+  if (empty(full)) return;
   saf_blit_rect out = isect(full, clip);
   if (empty(out)) return;
   /* Graphics::DrawImageMirror always takes the fast stretch */
@@ -1855,7 +1889,9 @@ void saf_blit_blit_f(const saf_blit_state* st, const saf_blit_dest* dst, const s
     Dst d;
     saf_blit_rect clip = dst_begin(st, dst, &d);
     if (empty(clip)) return;
-    blit_f_filtered(st, &d, src, sr, clip, ox + st->tx, oy + st->ty, wx, wy);
+    int ok = 1;
+    int32_t px = add_ok(ox, st->tx, &ok), py = add_ok(oy, st->ty, &ok);
+    if (ok) blit_f_filtered(st, &d, src, sr, clip, px, py, wx, wy);
     return;
   }
   /* DDImage::BltF and MemoryImage::BltF are BltRotated at angle 0 about (0, 0) */

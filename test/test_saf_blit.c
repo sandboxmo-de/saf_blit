@@ -27,7 +27,7 @@ static int failures;
 
 /* ---- destinations and sources the tests draw with ----------------------------------------- */
 
-#define MAX_PIXELS 4096
+#define MAX_PIXELS 8192
 
 typedef struct Surface {
   saf_blit_dest d;
@@ -499,6 +499,66 @@ static void test_lines_and_polys(void) {
         at(&sa, 0, 3) && !at(&sa, 1, 3));
 }
 
+/* Every line from a spread of ends stays inside the clip. The first is one that stepped along a
+ * row past the clip's right edge, and past the end of the image. Ported from the Sandbox core's
+ * test_line_clip. */
+static void test_line_clip(void) {
+  saf_blit_rect clip = {13, 20, 51, 2};
+  int outside = 0, inside = 0;
+  uint32_t seed = 7;
+  for (int i = 0; i < 4000; i++) {
+    int32_t a[4] = {36, 22, 113, 21};
+    if (i) {
+      for (int k = 0; k < 4; k++) seed = seed * 1103515245u + 12345u, a[k] = (int32_t)((seed >> 16) % 200) - 60;
+      clip.x = i % 13, clip.y = i % 21, clip.w = 1 + i % 51, clip.h = 1 + i % 27;
+    }
+    /* a 64 by 48 image at the start of a buffer twice its size, so a write past its end lands in
+     * pixels the check can see */
+    surface(&sa, 64, 96, SAF_BLIT_IMAGE32, 0);
+    sa.d.h = 48;
+    saf_blit_state st;
+    saf_blit_state_init(&st, &sa.d);
+    saf_blit_set_clip(&st, &sa.d, &clip);
+    st.color = 0xffffffffu;
+    saf_blit_line(&st, &sa.d, a[0], a[1], a[2], a[3]);
+    for (int y = 0; y < 96; y++) {
+      for (int x = 0; x < 64; x++) {
+        if (!sa.px32[y * 64 + x]) continue;
+        int in = x >= clip.x && x < clip.x + clip.w && y >= clip.y && y < clip.y + clip.h && y < 48;
+        if (in) inside++;
+        else outside++;
+      }
+    }
+  }
+  CHECK(outside == 0 && inside > 1000);
+}
+
+/* Rects and translations near the ends of the int32 range draw nothing outside the destination. */
+static void test_extreme_coords(void) {
+  static const int32_t v[] = {INT32_MIN, INT32_MIN + 5, -100000, -5, 0, 5, 100000, INT32_MAX - 5, INT32_MAX};
+  saf_blit_source s = sprite(4, 1, row4);
+  int outside = 0;
+  for (int i = 0; i < 9; i++) {
+    for (int j = 0; j < 9; j++) {
+      surface(&sa, 16, 32, SAF_BLIT_IMAGE32, 0);
+      sa.d.h = 16;
+      saf_blit_state st;
+      saf_blit_state_init(&st, &sa.d);
+      st.color = 0xffffffffu;
+      saf_blit_rect r = {v[i], v[j], INT32_MAX, INT32_MAX};
+      saf_blit_fill_rect(&st, &sa.d, &r);
+      saf_blit_line(&st, &sa.d, v[i], v[j], v[j], v[i]);
+      st.tx = v[i];
+      st.ty = v[j];
+      saf_blit_rect r2 = {INT32_MAX - 3, INT32_MAX - 3, 100, 100};
+      saf_blit_fill_rect(&st, &sa.d, &r2);
+      saf_blit_blit(&st, &sa.d, &s, INT32_MAX - 2, INT32_MIN + 2, NULL);
+      for (int k = 16 * 16; k < 16 * 32; k++) outside += sa.px32[k] != 0;
+    }
+  }
+  CHECK(outside == 0);
+}
+
 static void test_rotated(void) {
   saf_blit_state st;
   /* At angle 0 on whole pixels each pixel reads one source pixel at a weight of 254. 1.3's
@@ -914,6 +974,8 @@ int main(void) {
   test_blits();
   test_stretch_and_box();
   test_lines_and_polys();
+  test_line_clip();
+  test_extreme_coords();
   test_rotated();
   test_matrix_and_triangles();
   for (size_t i = 0; i < sizeof golden_sets / sizeof golden_sets[0]; i++) test_goldens(&golden_sets[i]);
