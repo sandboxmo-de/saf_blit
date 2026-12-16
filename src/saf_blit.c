@@ -1,6 +1,6 @@
 /* saf_blit: SexyAppFramework 1.3's software 2D drawing on plain memory. See saf_blit.h.
  *
- * This file is under the repo's zlib license (LICENSE). Its arithmetic follows PopCap's
+ * This file is under the repo's MIT license (LICENSE). Its arithmetic follows PopCap's
  * SexyAppFramework 1.3, which is distributed under PopCap's own framework license; anyone
  * redistributing this file can check it against that license's terms for themselves.
  *

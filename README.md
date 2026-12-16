@@ -111,7 +111,6 @@ Sandbox file and commit it came from.
 
 ## License
 
-zlib; see `LICENSE`. The code was extracted from the Sandbox core's blitter, which is under the same
-license. Its pixel arithmetic reproduces PopCap's SexyAppFramework 1.3, which has its own license from
+MIT; see `LICENSE`. The code was extracted from the Sandbox core's blitter, by the same authors. Its pixel arithmetic reproduces PopCap's SexyAppFramework 1.3, which has its own license from
 PopCap; `src/saf_blit.c` says so at its top. The files in `testdata/goldens/` hold what PopCap's own code
 drew for made-up test images; they contain no PopCap art or source text.
