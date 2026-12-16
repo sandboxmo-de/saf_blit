@@ -21,7 +21,7 @@ so a caller that wants 1.3's pixels sets all three fields to their `_13` values.
 
 | Field | Default | Other values |
 |---|---|---|
-| `arith` | `SAF_BLIT_ARITH_SHIPPED` | `SAF_BLIT_ARITH_13` |
+| `arith` | `SAF_BLIT_ARITH_SHIPPED` | `SAF_BLIT_ARITH_13`, `SAF_BLIT_ARITH_SHIPPED_CARRY` |
 | `filter` | `SAF_BLIT_FILTER_PREMUL` | `SAF_BLIT_FILTER_SHIPPED`, `SAF_BLIT_FILTER_13` |
 | `sample` | `SAF_BLIT_SAMPLE_CENTER` | `SAF_BLIT_SAMPLE_SHIPPED`, `SAF_BLIT_SAMPLE_13` |
 
@@ -45,6 +45,17 @@ so a caller that wants 1.3's pixels sets all three fields to their `_13` values.
   the general path, so there's nothing to choose.
 
 `SAF_BLIT_ARITH_SHIPPED` follows the shipped framework, `SAF_BLIT_ARITH_13` follows 1.3.
+
+The shipped framework's translucent 32-bit fill (`DDImage::NormalFillRect`, and the level and
+upright lines `DDImage::NormalDrawLine` draws the same way) adds the color's part and the
+destination's part of all three channels into one word. A channel that comes to 256 carries into
+the channel above, and red into the top byte: 50% white over white turns green to 0 and adds one to
+red. That happens for 645 alpha and color pairs over a 255 channel, about 0.015% of them; 1.3's
+rounding never gets there. The user ruled on 2026-12-15 that the default keeps the shipped rounding
+but holds each channel at 255, so `SAF_BLIT_ARITH_SHIPPED` caps, and `SAF_BLIT_ARITH_SHIPPED_CARRY`
+keeps the carry bit for bit. `shipped_blit.bin` is compared under `SAF_BLIT_ARITH_SHIPPED_CARRY`,
+and `default_blit.bin` is drawn with extract.py's `capped` change. The Sandbox core makes the same
+split (`SBX_G_ARITH_SHIPPED` and `SBX_G_ARITH_SHIPPED_CARRY`).
 
 **The filtered stretch (`filter`).** With fast stretch off, `Graphics::DrawImage` with a
 destination rect goes through `MemoryImage::SlowStretchBlt`, which averages the pixels each

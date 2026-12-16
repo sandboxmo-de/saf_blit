@@ -46,6 +46,11 @@ static inline ulong GoldenPremultiply(ulong p) {
   return a << 24 | r << 16 | g << 8 | b;
 }
 
+static inline ulong GoldenCappedSum(ulong src, ulong r, ulong g, ulong b, ulong rm, ulong gm, ulong bm) {
+  ulong sr = (src & rm) + r, sg = (src & gm) + g, sb = (src & bm) + b;
+  return (sr > rm ? rm : sr) | (sg > gm ? gm : sg) | (sb > bm ? bm : sb);
+}
+
 static inline int golden_divide_out(int c, int a) {
   int v = (c * 255 + a / 2) / a;
   return v > 255 ? 255 : v;

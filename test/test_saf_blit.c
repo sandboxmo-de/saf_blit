@@ -897,7 +897,7 @@ static void test_goldens(const GoldenSet* set) {
 static const GoldenSet golden_sets[] = {
     {SAF_BLIT_GOLDEN_DIR "/saf13_blit.bin", "1.3", 0, SAF_BLIT_ARITH_13, SAF_BLIT_FILTER_13, SAF_BLIT_SAMPLE_13, 0},
     {SAF_BLIT_GOLDEN_DIR "/saf13_xform.bin", "1.3", 1, SAF_BLIT_ARITH_13, SAF_BLIT_FILTER_13, SAF_BLIT_SAMPLE_13, 0},
-    {SAF_BLIT_GOLDEN_DIR "/shipped_blit.bin", "the shipped framework", 0, SAF_BLIT_ARITH_SHIPPED,
+    {SAF_BLIT_GOLDEN_DIR "/shipped_blit.bin", "the shipped framework", 0, SAF_BLIT_ARITH_SHIPPED_CARRY,
      SAF_BLIT_FILTER_SHIPPED, SAF_BLIT_SAMPLE_SHIPPED, 1},
     {SAF_BLIT_GOLDEN_DIR "/default_blit.bin", "the defaults' reference", 0, SAF_BLIT_ARITH_SHIPPED,
      SAF_BLIT_FILTER_PREMUL, SAF_BLIT_SAMPLE_CENTER, 1},

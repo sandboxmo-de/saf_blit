@@ -101,14 +101,19 @@ enum {
  *     and rounds a translucent one with 0x80. 1.3 has no round term for an opaque fill, which
  *     makes every nonzero channel one step dark, and rounds a translucent one with 0x7f. An
  *     image with alpha takes MemoryImage::FillRect, which truncates differently in the two.
+ *     The shipped translucent fill also adds all three channels into one word, so a channel
+ *     that comes to 256 (about 0.015% of alpha and color pairs) carries into the channel above.
+ *     SAF_BLIT_ARITH_SHIPPED holds each channel at 255 instead; SAF_BLIT_ARITH_SHIPPED_CARRY
+ *     keeps the carry, bit for bit.
  *   - Alpha blits onto a 565 display without a color or with a grey one, and blits of either
  *     kind into an image with alpha. 1.3 takes OPTIMIZE_SOFTWARE_DRAWING short cuts there (two
  *     channels blended in one word, the 565 factors cut to 5 bits); the shipped framework blends
  *     with full 8-bit factors one channel at a time.
  * Nothing else depends on it. */
 enum {
-  SAF_BLIT_ARITH_SHIPPED = 0, /* the shipped framework's rounding; the default */
-  SAF_BLIT_ARITH_13 = 1       /* 1.3's */
+  SAF_BLIT_ARITH_SHIPPED = 0,      /* the shipped framework's rounding, each channel held at 255; the default */
+  SAF_BLIT_ARITH_13 = 1,           /* 1.3's */
+  SAF_BLIT_ARITH_SHIPPED_CARRY = 2 /* the shipped framework's, its fill's carry between channels included */
 };
 
 /* The filtered stretch, for saf_blit_state::filter: a stretch with SAF_BLIT_FAST_STRETCH off

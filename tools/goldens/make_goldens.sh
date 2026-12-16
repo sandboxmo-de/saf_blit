@@ -7,7 +7,7 @@
 # saf13_xform.bin. The second is a framework tree that guards its versions with SAF_VERSION,
 # such as the decomp's (or set SAF_SHIPPED_TREE). From it, at SAF_VERSION 0x000610, the
 # framework Insaniquarium shipped with, come shipped_blit.bin and default_blit.bin. The second
-# is drawn by the same code with extract.py's "premultiplied" and "center" changes, which give
+# is drawn by the same code with extract.py's "premultiplied", "center" and "capped" changes, which give
 # saf_blit's default modes, as no framework draws them. Without the second folder only the 1.3
 # files are rebuilt.
 #
@@ -80,7 +80,7 @@ if [ -n "$tree" ]; then
   host shipped 0x000610 "$tree" $shipped
   run shipped "$out/shipped_blit.bin"
   # shellcheck disable=SC2086
-  host default 0x000610 "$tree" $shipped --change premultiplied --change center
+  host default 0x000610 "$tree" $shipped --change premultiplied --change center --change capped
   run default "$out/default_blit.bin"
 fi
 

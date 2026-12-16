@@ -221,7 +221,10 @@ static uint32_t native16(uint32_t s) {
  * arith picks the 32-bit rounding. The shipped framework's DDImage::NormalFillRect adds each
  * channel's mask before the >> 8 (so an opaque 255 stays 255) and rounds the translucent color
  * with 0x80; 1.3 leaves the mask out of the opaque color and the destination term and rounds
- * with 0x7f. The 565 fill is the same in both. MemoryImage::FillRect blends red and blue as one
+ * with 0x7f. The shipped translucent fill adds the color's part and the destination's part of
+ * all three channels into one word, so a channel that comes to 256 carries into the one above
+ * (red into the top byte): SAF_BLIT_ARITH_SHIPPED_CARRY keeps that, and SAF_BLIT_ARITH_SHIPPED
+ * holds each channel at 255. 1.3's rounding never reaches 256. The 565 fill is the same in all. MemoryImage::FillRect blends red and blue as one
  * word in 1.3 and each channel on its own in the shipped framework, which truncates
  * differently. */
 static void fill_raw(const Dst* d, saf_blit_rect r, uint32_t c, int mode, int arith) {
@@ -256,12 +259,18 @@ static void fill_raw(const Dst* d, saf_blit_rect r, uint32_t c, int mode, int ar
       uint32_t oma = 256 - A;
       uint32_t rr = arith == SAF_BLIT_ARITH_13 ? 0 : 0xff0000u, rg = arith == SAF_BLIT_ARITH_13 ? 0 : 0xff00u,
                rb = arith == SAF_BLIT_ARITH_13 ? 0 : 0xffu;
+      int cap = arith == SAF_BLIT_ARITH_SHIPPED;
       for (int32_t y = r.y; y < r.y + r.h; y++) {
         uint32_t* p = row32(d, y) + r.x;
         for (int32_t i = 0; i < r.w; i++) {
           uint32_t D = p[i];
-          p[i] = src + (((D & 0xff0000u) * oma + rr) >> 8 & 0xff0000u) + (((D & 0xff00u) * oma + rg) >> 8 & 0xff00u) +
-                 (((D & 0xffu) * oma + rb) >> 8 & 0xffu);
+          uint32_t dr = ((D & 0xff0000u) * oma + rr) >> 8 & 0xff0000u, dg = ((D & 0xff00u) * oma + rg) >> 8 & 0xff00u,
+                   db = ((D & 0xffu) * oma + rb) >> 8 & 0xffu;
+          if (cap)
+            p[i] = min32((src & 0xff0000u) + dr, 0xff0000u) | min32((src & 0xff00u) + dg, 0xff00u) |
+                   min32((src & 0xffu) + db, 0xffu);
+          else
+            p[i] = src + dr + dg + db;
         }
       }
     }

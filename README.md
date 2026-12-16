@@ -44,7 +44,7 @@ own where they differ. `saf_blit_state_init` sets the defaults, which aren't 1.3
 
 | Field | What it decides | Default | Others |
 |---|---|---|---|
-| `arith` | rounding of 32-bit fills, and of 565 and image alpha blits with no color or a grey one | `SAF_BLIT_ARITH_SHIPPED` | `SAF_BLIT_ARITH_13` |
+| `arith` | rounding of 32-bit fills, and of 565 and image alpha blits with no color or a grey one | `SAF_BLIT_ARITH_SHIPPED` | `SAF_BLIT_ARITH_13`, `SAF_BLIT_ARITH_SHIPPED_CARRY` |
 | `filter` | how the filtered stretch (fast stretch off) combines color and alpha | `SAF_BLIT_FILTER_PREMUL`, saf_blit's own | `SAF_BLIT_FILTER_SHIPPED`, `SAF_BLIT_FILTER_13` |
 | `sample` | where the fast stretch reads within each step | `SAF_BLIT_SAMPLE_CENTER`, saf_blit's own | `SAF_BLIT_SAMPLE_SHIPPED`, `SAF_BLIT_SAMPLE_13` |
 

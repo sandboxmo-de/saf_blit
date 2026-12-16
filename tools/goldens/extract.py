@@ -11,7 +11,8 @@ before anything is taken from it.
 
 --change applies one of the changes in CHANGES to the copied files, for goldens of saf_blit's own
 modes, which no framework draws: "premultiplied" makes the filtered stretch weight color by alpha
-while it averages, and "center" makes the fast stretch sample the middle of each step. Each
+while it averages, "center" makes the fast stretch sample the middle of each step, and "capped"
+holds each channel of the translucent 32-bit fill at 255 instead of carrying into the next. Each
 change is written for the shipped framework's text (SAF_VERSION 0x000610) and stops the script
 if that text isn't there.
 
@@ -180,7 +181,21 @@ CENTER = [
          r"\1 aFPSrcY += anAddY / 2;", 1),
     ]
 ]
-CHANGES = {"premultiplied": PREMULTIPLIED, "center": CENTER}
+# The translucent 32-bit fill, and the level or upright line drawn the same way in
+# DDImage::NormalDrawLine, add the color's and the destination's parts of each channel and
+# holds the sum at the channel's mask, instead of adding all three into one word, where a
+# channel at 256 carries into the next. host.cpp defines the helper.
+# The fill is one of the gathered functions, so this edits saf_extracted.inc, which main writes
+# after the copied files; change() runs it there.
+CAPPED = [
+    ("saf_extracted.inc",
+     r"(ulong dest = \*aDestPixels;\s*\*\(aDestPixels\+\+\) = )src \+\s*"
+     r"(\(\(\(\(\(dest & aRMask\)[^\n]*?) \+\s*"
+     r"(\(\(\(\(\(dest & aGMask\)[^\n]*?) \+\s*"
+     r"(\(\(\(\(\(dest & aBMask\)[^\n]*?);",
+     r"\1GoldenCappedSum(src, \2, \3, \4, aRMask, aGMask, aBMask);", 2),
+]
+CHANGES = {"premultiplied": PREMULTIPLIED, "center": CENTER, "capped": CAPPED}
 
 
 def change(build, edits):
@@ -308,8 +323,9 @@ def main():
     for n in names:
         with open(os.path.join(build, n), "w", encoding="latin-1") as f:
             f.writelines(for_this_host(n, read(os.path.join(sdk, n), defines)))
+    gathered = "saf_extracted.inc"
     for c in changes:
-        change(build, CHANGES[c])
+        change(build, [e for e in CHANGES[c] if e[0] != gathered])
     cache = {}
     body = ["// Taken from %s by extract.py%s, for the golden host only.\n" %
             (sdk, " with " + " ".join(defines) if defines else "")]
@@ -332,8 +348,10 @@ def main():
         body.append("\n")
     if missing:
         sys.exit("extract.py:\n  " + "\n  ".join(missing))
-    with open(os.path.join(build, "saf_extracted.inc"), "w", encoding="latin-1") as f:
+    with open(os.path.join(build, gathered), "w", encoding="latin-1") as f:
         f.writelines(body)
+    for c in changes:
+        change(build, [e for e in CHANGES[c] if e[0] == gathered])
 
 
 if __name__ == "__main__":
