@@ -184,7 +184,9 @@ saf_blit_rect saf_blit_cel_rect(const saf_blit_source* src, int32_t cols, int32_
 typedef struct Dst {
   uint8_t* px;
   ptrdiff_t pitch;
-  int kind;
+  int kind;     /* SAF_BLIT_SCREEN32_OPAQUE is drawn as SAF_BLIT_SCREEN32, */
+  uint32_t top; /* with 0xff000000 here to OR into every 32-bit display pixel written */
+  int no_alpha; /* SAF_BLIT_IMAGE32_OPAQUE: SAF_BLIT_IMAGE32 whose flags say it has no alpha */
 } Dst;
 
 /* Fills d and returns the clip bounded by the destination, or an empty rect when there's
@@ -192,11 +194,18 @@ typedef struct Dst {
 static saf_blit_rect dst_begin(const saf_blit_state* st, const saf_blit_dest* dest, Dst* d) {
   saf_blit_rect none = {0, 0, 0, 0};
   if (!st || !dest || !dest->pixels || dest->w <= 0 || dest->h <= 0) return none;
-  if (dest->kind != SAF_BLIT_SCREEN32 && dest->kind != SAF_BLIT_SCREEN16 && dest->kind != SAF_BLIT_IMAGE32)
-    return none;
+  switch (dest->kind) {
+    case SAF_BLIT_SCREEN32:
+    case SAF_BLIT_SCREEN16:
+    case SAF_BLIT_IMAGE32: d->kind = dest->kind; break;
+    case SAF_BLIT_SCREEN32_OPAQUE: d->kind = SAF_BLIT_SCREEN32; break;
+    case SAF_BLIT_IMAGE32_OPAQUE: d->kind = SAF_BLIT_IMAGE32; break;
+    default: return none;
+  }
   d->px = (uint8_t*)dest->pixels;
   d->pitch = dest->pitch;
-  d->kind = dest->kind;
+  d->top = dest->kind == SAF_BLIT_SCREEN32_OPAQUE ? 0xff000000u : 0;
+  d->no_alpha = dest->kind == SAF_BLIT_IMAGE32_OPAQUE;
   return isect(st->clip, dest_whole(dest));
 }
 
@@ -256,7 +265,7 @@ static void fill_raw(const Dst* d, saf_blit_rect r, uint32_t c, int mode, int ar
         uint32_t* p = row32(d, y) + r.x;
         for (int32_t i = 0; i < r.w; i++) {
           uint32_t D = p[i];
-          p[i] = min32(((D >> 16) & 0xff) + rc, 255) << 16 | min32(((D >> 8) & 0xff) + gc, 255) << 8 |
+          p[i] = d->top | min32(((D >> 16) & 0xff) + rc, 255) << 16 | min32(((D >> 8) & 0xff) + gc, 255) << 8 |
                  min32((D & 0xff) + bc, 255);
         }
       }
@@ -264,7 +273,7 @@ static void fill_raw(const Dst* d, saf_blit_rect r, uint32_t c, int mode, int ar
       /* the round term is the mask itself in the shipped framework, nothing in 1.3 */
       uint32_t rr = arith == SAF_BLIT_ARITH_13 ? 0 : 0xff0000u, rg = arith == SAF_BLIT_ARITH_13 ? 0 : 0xff00u,
                rb = arith == SAF_BLIT_ARITH_13 ? 0 : 0xffu;
-      uint32_t v = ((R * 0xff0000u + rr) >> 8 & 0xff0000u) | ((G * 0xff00u + rg) >> 8 & 0xff00u) |
+      uint32_t v = d->top | ((R * 0xff0000u + rr) >> 8 & 0xff0000u) | ((G * 0xff00u + rg) >> 8 & 0xff00u) |
                    ((B * 0xffu + rb) >> 8 & 0xffu);
       for (int32_t y = r.y; y < r.y + r.h; y++) {
         uint32_t* p = row32(d, y) + r.x;
@@ -286,10 +295,10 @@ static void fill_raw(const Dst* d, saf_blit_rect r, uint32_t c, int mode, int ar
           uint32_t dr = ((D & 0xff0000u) * oma + rr) >> 8 & 0xff0000u, dg = ((D & 0xff00u) * oma + rg) >> 8 & 0xff00u,
                    db = ((D & 0xffu) * oma + rb) >> 8 & 0xffu;
           if (cap)
-            p[i] = min32((src & 0xff0000u) + dr, 0xff0000u) | min32((src & 0xff00u) + dg, 0xff00u) |
+            p[i] = d->top | min32((src & 0xff0000u) + dr, 0xff0000u) | min32((src & 0xff00u) + dg, 0xff00u) |
                    min32((src & 0xffu) + db, 0xffu);
           else
-            p[i] = src + dr + dg + db;
+            p[i] = d->top | (src + dr + dg + db);
         }
       }
     }
@@ -379,8 +388,14 @@ void saf_blit_clear_rect(const saf_blit_state* st, const saf_blit_dest* dst, con
   if (empty(clip)) return;
   saf_blit_rect dr = isect(moved(r, st->tx, st->ty), clip);
   for (int32_t y = dr.y; y < dr.y + dr.h; y++) {
-    if (d.kind == SAF_BLIT_SCREEN16) memset(row16(&d, y) + dr.x, 0, (size_t)dr.w * 2);
-    else memset(row32(&d, y) + dr.x, 0, (size_t)dr.w * 4);
+    if (d.kind == SAF_BLIT_SCREEN16) {
+      memset(row16(&d, y) + dr.x, 0, (size_t)dr.w * 2);
+    } else if (d.top) {
+      uint32_t* p = row32(&d, y) + dr.x;
+      for (int32_t i = 0; i < dr.w; i++) p[i] = d.top;
+    } else {
+      memset(row32(&d, y) + dr.x, 0, (size_t)dr.w * 4);
+    }
   }
 }
 
@@ -391,12 +406,15 @@ void saf_blit_clear_rect(const saf_blit_state* st, const saf_blit_dest* dst, con
 typedef struct LinePen {
   int kind, mode;
   uint32_t A, src, oma, rc, gc, bc;
+  uint32_t top; /* a 32-bit pixel's top byte: 0xff into an image with alpha, else Dst::top */
   saf_blit_rect clip;
 } LinePen;
 
-static void pen_init(LinePen* p, int kind, uint32_t c, int mode, saf_blit_rect clip) {
+static void pen_init(LinePen* p, const Dst* d, uint32_t c, int mode, saf_blit_rect clip) {
   uint32_t A = CA(c), R = CR(c), G = CG(c), B = CB(c);
+  int kind = d->kind;
   p->kind = kind;
+  p->top = (kind == SAF_BLIT_IMAGE32) ? 0xff000000u : d->top;
   p->clip = clip;
   p->mode = mode;
   p->A = A;
@@ -414,7 +432,7 @@ static void pen_init(LinePen* p, int kind, uint32_t c, int mode, saf_blit_rect c
     p->gc = ((G * A) / 255) >> 2;
     p->bc = ((B * A) / 255) >> 3;
   } else {
-    uint32_t top = (kind == SAF_BLIT_IMAGE32) ? 0xff000000u : 0;
+    uint32_t top = p->top;
     if (A == 255) {
       p->src = top | ((R * 0xff0000u + 0x7f8000u) >> 8 & 0xff0000u) | ((G * 0xff00u + 0x7f80u) >> 8 & 0xff00u) |
                ((B * 0xffu + 0x7fu) >> 8 & 0xffu);
@@ -449,9 +467,8 @@ static void pen_plot(const LinePen* p, const Dst* d, int32_t x, int32_t y) {
   }
   uint32_t* q = row32(d, y) + x;
   uint32_t D = *q;
-  uint32_t top = (p->kind == SAF_BLIT_IMAGE32) ? 0xff000000u : 0;
   if (p->mode == SAF_BLIT_ADDITIVE) {
-    *q = top | min32(((D >> 16) & 0xff) + p->rc, 255) << 16 | min32(((D >> 8) & 0xff) + p->gc, 255) << 8 |
+    *q = p->top | min32(((D >> 16) & 0xff) + p->rc, 255) << 16 | min32(((D >> 8) & 0xff) + p->gc, 255) << 8 |
          min32((D & 0xff) + p->bc, 255);
   } else if (p->A == 255) {
     *q = p->src;
@@ -678,7 +695,7 @@ void saf_blit_line(const saf_blit_state* st, const saf_blit_dest* dst, int32_t x
     else if (!opaque) frac_h = FRAC_X;
   }
   LinePen pen;
-  pen_init(&pen, d.kind, st->color, st->draw_mode, c);
+  pen_init(&pen, &d, st->color, st->draw_mode, c);
   line_steps(&pen, &d, s.xn * ks, s.yn * ks, e.xn * ke, e.yn * ke, den, frac_h, frac_v);
 }
 
@@ -813,10 +830,15 @@ typedef struct BlitOp {
   uint32_t ca, cr, cg, cb; /* alpha, and the channels times alpha / 255 */
   uint32_t R, G, B;        /* the colour's own channels */
   int arith;               /* SAF_BLIT_ARITH_SHIPPED or _13 */
+  uint32_t top;            /* Dst::top, for the 32-bit display blends */
+  int run_length;          /* plain blits take MI_NormalBlt's run-length branch (blit_common sets it) */
 } BlitOp;
 
-static void op_init(BlitOp* op, int kind, int mode, uint32_t color, const saf_blit_source* src, int arith) {
+static void op_init(BlitOp* op, const Dst* d, int kind, int mode, uint32_t color, const saf_blit_source* src,
+                    int arith) {
   op->kind = kind;
+  op->top = d->top;
+  op->run_length = 0;
   op->arith = arith;
   op->mode = mode;
   op->white = (color == 0xffffffffu);
@@ -845,7 +867,7 @@ static void span_screen32(const BlitOp* op, uint32_t* d, const uint32_t* s, int3
         ng = (ng * op->cg) >> 8;
         nb = (nb * op->cb) >> 8;
       }
-      d[i] = min32(((D >> 16) & 0xff) + nr, 255) << 16 | min32(((D >> 8) & 0xff) + ng, 255) << 8 |
+      d[i] = op->top | min32(((D >> 16) & 0xff) + nr, 255) << 16 | min32(((D >> 8) & 0xff) + ng, 255) << 8 |
              min32((D & 0xff) + nb, 255);
     }
     return;
@@ -854,10 +876,11 @@ static void span_screen32(const BlitOp* op, uint32_t* d, const uint32_t* s, int3
     for (int32_t i = 0; i < n; i++) {
       uint32_t a = s[i] >> 24;
       if (a == 255) {
-        d[i] = s[i];
+        d[i] = op->top | s[i];
       } else if (a != 0) {
         uint32_t N = native32(s[i]), D = d[i], oma = 256 - a;
-        d[i] = N + ((((D & 0xff00ffu) * oma) >> 8) & 0xff00ffu) + ((((D & 0x00ff00u) * oma) >> 8) & 0x00ff00u);
+        d[i] = op->top |
+               (N + ((((D & 0xff00ffu) * oma) >> 8) & 0xff00ffu) + ((((D & 0x00ff00u) * oma) >> 8) & 0x00ff00u));
       }
     }
     return;
@@ -867,13 +890,13 @@ static void span_screen32(const BlitOp* op, uint32_t* d, const uint32_t* s, int3
     if (a == 0) continue;
     uint32_t N = native32(s[i]), D = d[i];
     if (a == 255 && op->ca == 255) {
-      d[i] = (((N & 0xff0000u) * op->cr) >> 8 & 0xff0000u) + (((N & 0xff00u) * op->cg) >> 8 & 0xff00u) +
-             (((N & 0xffu) * op->cb) >> 8 & 0xffu);
+      d[i] = op->top | ((((N & 0xff0000u) * op->cr) >> 8 & 0xff0000u) + (((N & 0xff00u) * op->cg) >> 8 & 0xff00u) +
+                        (((N & 0xffu) * op->cb) >> 8 & 0xffu));
     } else {
       uint32_t oma = 256 - (a * op->ca) / 255;
-      d[i] = (((D & 0xff0000u) * oma + (N & 0xff0000u) * op->cr) >> 8 & 0xff0000u) +
-             (((D & 0xff00u) * oma + (N & 0xff00u) * op->cg) >> 8 & 0xff00u) +
-             (((D & 0xffu) * oma + (N & 0xffu) * op->cb) >> 8 & 0xffu);
+      d[i] = op->top | ((((D & 0xff0000u) * oma + (N & 0xff0000u) * op->cr) >> 8 & 0xff0000u) +
+                        (((D & 0xff00u) * oma + (N & 0xff00u) * op->cg) >> 8 & 0xff00u) +
+                        (((D & 0xffu) * oma + (N & 0xffu) * op->cb) >> 8 & 0xffu));
     }
   }
 }
@@ -989,6 +1012,29 @@ static void span_image32(const BlitOp* op, uint32_t* d, const uint32_t* s, int32
     }
     return;
   }
+  if (op->run_length) {
+    /* MI_NormalBlt.inc's run-length branch: the runs it steps by are runs of source pixels
+     * with alpha 0, 255 or something between, so it comes to the same as deciding per pixel.
+     * An opaque pixel is copied, and a translucent one blended without the destination's alpha
+     * and written opaque. */
+    for (int32_t i = 0; i < n; i++) {
+      uint32_t S = s[i], D = d[i], a = S >> 24;
+      if (a == 0) continue;
+      if (a == 255) {
+        d[i] = S;
+        continue;
+      }
+      uint32_t oma = 256 - a;
+      if (op->arith == SAF_BLIT_ARITH_13)
+        d[i] = 0xff000000u | (((((D & 0xff00ffu) * oma) >> 8) + (((S & 0xff00ffu) * a) >> 8)) & 0xff00ffu) |
+               (((((D & 0x00ff00u) * oma) >> 8) + (((S & 0x00ff00u) * a) >> 8)) & 0x00ff00u);
+      else
+        d[i] = 0xff000000u | (((((D & 0x0000ffu) * oma) >> 8) + (((S & 0x0000ffu) * a) >> 8)) & 0x0000ffu) |
+               (((((D & 0x00ff00u) * oma) >> 8) + (((S & 0x00ff00u) * a) >> 8)) & 0x00ff00u) |
+               (((((D & 0xff0000u) * oma) >> 8) + (((S & 0xff0000u) * a) >> 8)) & 0xff0000u);
+    }
+    return;
+  }
   for (int32_t i = 0; i < n; i++) {
     uint32_t S = s[i], D = d[i];
     uint32_t a = S >> 24;
@@ -1084,7 +1130,10 @@ static void blit_common(const saf_blit_state* st, const saf_blit_dest* dst, cons
    * still takes the display arithmetic */
   int kind = (mirror && d.kind == SAF_BLIT_IMAGE32) ? SAF_BLIT_SCREEN32 : d.kind;
   BlitOp op;
-  op_init(&op, kind, st->draw_mode, image_color(st), src, st->arith);
+  op_init(&op, &d, kind, st->draw_mode, image_color(st), src, st->arith);
+  /* MemoryImage::NormalBlt checks the destination's flags: with neither set, an uncolored blit
+   * takes MI_NormalBlt.inc's run-length branch */
+  op.run_length = d.no_alpha && kind == SAF_BLIT_IMAGE32 && st->draw_mode == SAF_BLIT_NORMAL && op.white;
   blit_raw(&d, &op, src, cs, dr.x, dr.y, mirror);
 }
 
@@ -1121,23 +1170,24 @@ static void stretch_px32(const BlitOp* op, uint32_t* q, uint32_t S) {
       ng = (ng * op->cg) >> 8;
       nb = (nb * op->cb) >> 8;
     }
-    *q = min32(((D >> 16) & 0xff) + nr, 255) << 16 | min32(((D >> 8) & 0xff) + ng, 255) << 8 | min32((D & 0xff) + nb, 255);
+    *q = op->top | min32(((D >> 16) & 0xff) + nr, 255) << 16 | min32(((D >> 8) & 0xff) + ng, 255) << 8 |
+         min32((D & 0xff) + nb, 255);
     return;
   }
   if (op->white) {
     uint32_t a = N >> 24;
     if (a == 0) return;
     uint32_t oma = 256 - a;
-    *q = N + (((D & 0xff0000u) * oma) >> 8 & 0xff0000u) + (((D & 0xff00u) * oma) >> 8 & 0xff00u) +
-         (((D & 0xffu) * oma) >> 8 & 0xffu);
+    *q = op->top | (N + (((D & 0xff0000u) * oma) >> 8 & 0xff0000u) + (((D & 0xff00u) * oma) >> 8 & 0xff00u) +
+                    (((D & 0xffu) * oma) >> 8 & 0xffu));
     return;
   }
   uint32_t a = ((N >> 24) * op->ca) / 255;
   if (a == 0) return;
   uint32_t oma = 256 - a;
-  *q = (((D & 0xff0000u) * oma + (N & 0xff0000u) * op->cr) >> 8 & 0xff0000u) +
-       (((D & 0xff00u) * oma + (N & 0xff00u) * op->cg) >> 8 & 0xff00u) +
-       (((D & 0xffu) * oma + (N & 0xffu) * op->cb) >> 8 & 0xffu);
+  *q = op->top | ((((D & 0xff0000u) * oma + (N & 0xff0000u) * op->cr) >> 8 & 0xff0000u) +
+                  (((D & 0xff00u) * oma + (N & 0xff00u) * op->cg) >> 8 & 0xff00u) +
+                  (((D & 0xffu) * oma + (N & 0xffu) * op->cb) >> 8 & 0xffu));
 }
 
 static void stretch_px16(const BlitOp* op, uint16_t* q, uint32_t S) {
@@ -1203,8 +1253,8 @@ static void fast_stretch(const saf_blit_state* st, const Dst* d, const saf_blit_
   }
 
   BlitOp op;
-  op_init(&op, d->kind == SAF_BLIT_SCREEN16 ? SAF_BLIT_SCREEN16 : SAF_BLIT_SCREEN32, st->draw_mode, image_color(st),
-          src, st->arith);
+  op_init(&op, d, d->kind == SAF_BLIT_SCREEN16 ? SAF_BLIT_SCREEN16 : SAF_BLIT_SCREEN32, st->draw_mode,
+          image_color(st), src, st->arith);
   for (int32_t row = 0; row < out.h; row++, fy += add_y) {
     int32_t sy = (int32_t)(fy >> 16);
     int64_t fx = fx0;
@@ -1389,7 +1439,7 @@ static void filtered_stretch(const saf_blit_state* st, const Dst* d, const saf_b
   /* the blit of each filtered row onto a display */
   BlitOp op;
   int kind = d->kind;
-  op_init(&op, kind, st->draw_mode, image_color(st), src, st->arith);
+  op_init(&op, d, kind, st->draw_mode, image_color(st), src, st->arith);
   uint32_t sum[SAF_BLIT_CHUNK][4];
   uint32_t px[SAF_BLIT_CHUNK];
   for (int32_t t = 1; t <= f.dh; t++) {
@@ -1566,6 +1616,7 @@ typedef struct Rot {
   int32_t base;     /* where row 0 of the source rect starts, as an offset into the image */
   int kind, mode, white;
   uint32_t ca, cr, cg, cb; /* the color, as each blitter prepares it */
+  uint32_t top;            /* Dst::top */
 } Rot;
 
 /* The source pixel at offset i into the image, read as 1.3 reads it: rows the image's width
@@ -1707,7 +1758,7 @@ static void rot_pixel(const Rot* r, uint8_t* q, uint32_t s1, uint32_t s2, uint32
           ((((dest & rm) * oma) >> 8 & rm) + ((((sr >> 8) * r->cr) >> rrs) << rs));
   }
   if (is16) *(uint16_t*)(void*)q = (uint16_t)out;
-  else *(uint32_t*)(void*)q = out;
+  else *(uint32_t*)(void*)q = r->top | out;
 }
 
 /* BltRotatedHelper.inc: each destination row of the box, cut to the columns whose source point
@@ -1797,6 +1848,7 @@ void saf_blit_blit_rotated(const saf_blit_state* st, const saf_blit_dest* dst, c
   r.sw = sr.w;
   r.sh = sr.h;
   r.kind = d.kind;
+  r.top = d.top;
   r.mode = st->draw_mode;
   r.white = color == 0xffffffffu;
   r.ca = CA(color);
@@ -1834,7 +1886,7 @@ static void blit_f_filtered(const saf_blit_state* st, const Dst* d, const saf_bl
   saf_blit_rect out = isect(rect(ox, oy, sr.w + (wx != 0), sr.h + (wy != 0)), clip);
   if (empty(out)) return;
   BlitOp op;
-  op_init(&op, d->kind, st->draw_mode, image_color(st), src, st->arith);
+  op_init(&op, d, d->kind, st->draw_mode, image_color(st), src, st->arith);
   /* destination column k (counted from ox) takes source column k - 1 at weight wx and column k
    * at 256 - wx; rows the same */
   const uint32_t wcol[2] = {wx, 256 - wx}, wrow[2] = {wy, 256 - wy};

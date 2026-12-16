@@ -56,7 +56,11 @@ The caller picks the destination kind, and has to pick it the way 1.3 did. In 1.
 a DDImage, and a DDImage with neither transparent nor translucent pixels (the screen, and any
 image created without alpha) is drawn into as a display surface: `SAF_BLIT_SCREEN32` or
 `SAF_BLIT_SCREEN16`. One with either kind of pixel is drawn into with MemoryImage's arithmetic,
-which composites alpha: `SAF_BLIT_IMAGE32`. The header comment has the details, and
+which composites alpha: `SAF_BLIT_IMAGE32`. A display surface's top byte is junk, and 1.3 reads it
+back as 0xff; `SAF_BLIT_SCREEN32_OPAQUE` draws as `SAF_BLIT_SCREEN32` and writes 0xff there, for
+a caller that keeps such an image as ARGB pixels. A plain MemoryImage, which isn't a DDImage, is
+always drawn into with MemoryImage's arithmetic; its blits check its flags, and one with neither
+set is `SAF_BLIT_IMAGE32_OPAQUE`. The header comment has the details, and
 `DIFFERENCES.md` lists where the pixels deliberately differ from 1.3 and what isn't covered
 (anti-aliased lines, text, 16-bit sources).
 

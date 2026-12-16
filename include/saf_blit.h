@@ -17,10 +17,14 @@
  *     screen and any image made with no alpha, is drawn into as a display surface: the source is
  *     premultiplied, and the destination's top byte isn't kept. That's SAF_BLIT_SCREEN32 for a
  *     32-bit display (0x00RRGGBB, top byte ignored) and SAF_BLIT_SCREEN16 for a 565 one.
+ *     SAF_BLIT_SCREEN32_OPAQUE draws the same, writing 0xff in the top byte, for a caller that
+ *     wants the pixels as 1.3's DDImage::GetBits returns them.
  *   - A DDImage with either kind of pixel (mHasTrans or mHasAlpha set by CommitBits) is drawn
  *     into with MemoryImage's arithmetic, which composites alpha: SAF_BLIT_IMAGE32, 0xAARRGGBB.
  *     1.3 works the two flags out when the image's bits are committed and can work them out
  *     again after a draw changes them; keeping the kind up to date is the caller's job.
+ *   - A plain MemoryImage (not a DDImage) always takes MemoryImage's arithmetic. Its blits
+ *     check its flags, so one with neither flag set is SAF_BLIT_IMAGE32_OPAQUE.
  *
  * Sources are 0xAARRGGBB rows. A palettized image is expanded through its palette by the
  * caller first; its source flags come from all 256 palette entries, used or not, which is what
@@ -48,14 +52,24 @@ typedef struct saf_blit_rect {
 enum {
   SAF_BLIT_SCREEN32 = 1, /* 32-bit display surface, 0x00RRGGBB; the top byte is ignored */
   SAF_BLIT_SCREEN16 = 2, /* 16-bit display surface, 565 */
-  SAF_BLIT_IMAGE32 = 3   /* 0xAARRGGBB with alpha composited, as MemoryImage draws */
+  SAF_BLIT_IMAGE32 = 3,  /* 0xAARRGGBB with alpha composited, as MemoryImage draws */
+  /* SAF_BLIT_SCREEN32's arithmetic, but every pixel a draw writes gets 0xff in its top byte.
+   * 1.3's DDImage::GetBits reads a display surface back with the top byte set to 0xff, so a
+   * caller that keeps a display-surface image as 0xAARRGGBB pixels gets those pixels without a
+   * pass over them after each draw. The top byte is still never read. */
+  SAF_BLIT_SCREEN32_OPAQUE = 4,
+  /* SAF_BLIT_IMAGE32 for a MemoryImage whose mHasTrans and mHasAlpha are both clear. 1.3's
+   * MemoryImage::NormalBlt checks them, and with neither set an uncolored normal blit copies
+   * opaque source pixels as they are and writes translucent ones with alpha 255. Every other
+   * draw is SAF_BLIT_IMAGE32's. */
+  SAF_BLIT_IMAGE32_OPAQUE = 5
 };
 
 typedef struct saf_blit_dest {
   void* pixels;  /* row 0; uint32_t pixels, or uint16_t for SAF_BLIT_SCREEN16 */
   int32_t pitch; /* bytes from one row to the next; may be negative */
   int32_t w, h;
-  int32_t kind;  /* SAF_BLIT_SCREEN32, _SCREEN16 or _IMAGE32; anything else draws nothing */
+  int32_t kind;  /* one of the kinds above; anything else draws nothing */
 } saf_blit_dest;
 
 /* ---- sources ------------------------------------------------------------------------------ */

@@ -682,6 +682,67 @@ static void test_matrix_and_triangles(void) {
   CHECK(count_not(&sa, 0) == 0);
 }
 
+/* SAF_BLIT_SCREEN32_OPAQUE draws as a 32-bit display and writes 0xff in the top byte. The
+ * goldens check every draw against SAF_BLIT_SCREEN32 (opaque_matches); these are the clear,
+ * which no golden scene has, and a fill, a line and a blit by hand. */
+static void test_opaque(void) {
+  saf_blit_state st;
+  surface(&sa, 8, 8, SAF_BLIT_SCREEN32_OPAQUE, 0xff102030u);
+  saf_blit_state_init(&st, &sa.d);
+  st.color = 0xffff0000u;
+  saf_blit_rect r = R(1, 1, 3, 3);
+  saf_blit_fill_rect(&st, &sa.d, &r);
+  CHECK(at(&sa, 2, 2) == 0xffff0000u && at(&sa, 0, 0) == 0xff102030u);
+  st.color = 0x8000ff00u;
+  saf_blit_line(&st, &sa.d, 0, 7, 7, 0);
+  CHECK(at(&sa, 6, 1) >> 24 == 0xffu && (at(&sa, 6, 1) & 0xff00u) != 0);
+  st.color = 0xffffffffu;
+  saf_blit_source src = sprite(4, 1, row4);
+  saf_blit_blit(&st, &sa.d, &src, 0, 6, NULL);
+  CHECK(at(&sa, 0, 6) == 0xff102030u && at(&sa, 2, 6) >> 24 == 0xffu && at(&sa, 3, 6) == 0xffffffffu);
+  saf_blit_clear_rect(&st, &sa.d, &r);
+  CHECK(at(&sa, 2, 2) == 0xff000000u);
+  CHECK(count_not(&sa, 0) == 64);
+  for (int32_t i = 0; i < 64; i++) CHECK(sa.px32[i] >> 24 == 0xffu);
+}
+
+/* SAF_BLIT_IMAGE32_OPAQUE: an uncolored normal blit copies opaque pixels and writes translucent
+ * ones opaque (MI_NormalBlt.inc's run-length branch); anything else is SAF_BLIT_IMAGE32's. */
+static void test_image_opaque(void) {
+  saf_blit_state st;
+  saf_blit_source src = sprite(4, 1, row4);
+  for (int arith13 = 0; arith13 < 2; arith13++) {
+    surface(&sa, 4, 1, SAF_BLIT_IMAGE32_OPAQUE, 0xff404040u);
+    saf_blit_state_init(&st, &sa.d);
+    if (arith13) modes_13(&st);
+    saf_blit_blit(&st, &sa.d, &src, 0, 0, NULL);
+    CHECK(at(&sa, 0, 0) == 0xff102030u);
+    CHECK(at(&sa, 1, 0) == 0xff404040u);
+    CHECK(at(&sa, 2, 0) == 0xff9f6040u);
+    CHECK(at(&sa, 3, 0) == 0xffffffffu);
+  }
+  /* colored, additive and mirrored blits and fills draw as into SAF_BLIT_IMAGE32 */
+  for (int c = 0; c < 4; c++) {
+    surface(&sa, 4, 1, SAF_BLIT_IMAGE32_OPAQUE, 0xff404040u);
+    surface(&sb, 4, 1, SAF_BLIT_IMAGE32, 0xff404040u);
+    saf_blit_state_init(&st, &sa.d);
+    modes_13(&st);
+    if (c == 0) {
+      st.flags = SAF_BLIT_COLORIZE;
+      st.color = 0xc0ff8080u;
+    }
+    if (c == 1) st.draw_mode = SAF_BLIT_ADDITIVE;
+    saf_blit_rect r = R(0, 0, 3, 1);
+    for (int k = 0; k < 2; k++) {
+      Surface* t = k ? &sb : &sa;
+      if (c == 2) saf_blit_blit_mirror(&st, &t->d, &src, 0, 0, NULL);
+      else if (c == 3) saf_blit_fill_rect(&st, &t->d, &r);
+      else saf_blit_blit(&st, &t->d, &src, 0, 0, NULL);
+    }
+    for (int32_t x = 0; x < 4; x++) CHECK(at(&sa, x, 0) == at(&sb, x, 0));
+  }
+}
+
 /* ---- against the goldens ------------------------------------------------------------------ */
 
 #define SRC_MAX_PIXELS (24 * 11)
@@ -864,6 +925,28 @@ static const char* default_outside_13(const GoldenSet* set, const char* name, in
   return NULL;
 }
 
+/* The case just drawn into sa as a 32-bit display, drawn again as SAF_BLIT_SCREEN32_OPAQUE onto
+ * the same pixels with their top bytes set: the colors have to come out the same as in sa, and
+ * every top byte 0xff. */
+static void opaque_matches(const GoldenSet* set, const char* name, int v, const saf_blit_state* st0, int xform,
+                           int s, const saf_blit_source* sources) {
+  golden_dest(&sb, GOLDEN_SCREEN32);
+  sb.d.kind = SAF_BLIT_SCREEN32_OPAQUE;
+  for (int32_t i = 0; i < GOLDEN_W * GOLDEN_H; i++) sb.px32[i] |= 0xff000000u;
+  saf_blit_state st = *st0;
+  if (xform) golden_xform_draw(&st, &sb.d, &golden_xform_scenes[s], sources);
+  else golden_draw(&st, &sb.d, &golden_scenes[s], sources);
+  int bad = 0;
+  for (int32_t i = 0; i < GOLDEN_W * GOLDEN_H; i++) {
+    uint32_t want = (sa.px32[i] & 0xffffffu) | 0xff000000u, got = sb.px32[i];
+    if (want == got) continue;
+    if (bad++ < 3)
+      printf("FAILED opaque \"%s\" (%s), variant %d: (%d,%d) is %08x, the 32-bit display has %08x\n", name,
+             set->drawn_by, v, (int)(i % GOLDEN_W), (int)(i / GOLDEN_W), (unsigned)got, (unsigned)sa.px32[i]);
+  }
+  if (bad) failures++;
+}
+
 /* One golden file. */
 static void test_goldens(const GoldenSet* set) {
   const char* path = set->path;
@@ -912,12 +995,14 @@ static void test_goldens(const GoldenSet* set) {
         golden_dest(&sa, k);
         saf_blit_state st;
         saf_blit_state_init(&st, &sa.d);
+        saf_blit_state st0;
         st.color = golden_variants[v].color;
         st.draw_mode = golden_variants[v].additive ? SAF_BLIT_ADDITIVE : SAF_BLIT_NORMAL;
         st.flags = golden_variants[v].colorize ? SAF_BLIT_COLORIZE : 0;
         st.arith = set->arith;
         st.filter = set->filter;
         st.sample = set->sample;
+        st0 = st;
         if (xform) golden_xform_draw(&st, &sa.d, &golden_xform_scenes[s], sources);
         else golden_draw(&st, &sa.d, &golden_scenes[s], sources);
         int bad = 0;
@@ -930,6 +1015,7 @@ static void test_goldens(const GoldenSet* set) {
                      (int)x, (int)y, (unsigned)got, set->drawn_by, (unsigned)want);
           }
         }
+        if (k == GOLDEN_SCREEN32) opaque_matches(set, name, v, &st0, xform, s, sources);
         if (known_diff) {
           known++;
           known_seen++;
@@ -978,6 +1064,8 @@ int main(void) {
   test_extreme_coords();
   test_rotated();
   test_matrix_and_triangles();
+  test_opaque();
+  test_image_opaque();
   for (size_t i = 0; i < sizeof golden_sets / sizeof golden_sets[0]; i++) test_goldens(&golden_sets[i]);
   if (failures) printf("%d checks failed\n", failures);
   else printf("saf_blit: all checks passed\n");

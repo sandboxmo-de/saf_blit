@@ -253,10 +253,6 @@ recompute those flags when the image's bits change, which can move a destination
 other part way through its life. saf_blit takes the kind from `saf_blit_dest::kind` and never
 looks at the pixels to decide.
 
-**Unreachable MemoryImage paths.** 1.3's run-length blit for a plain MemoryImage destination with
-no alpha flags isn't reproduced, because in 1.3 such a destination is a DDImage and is drawn as a
-display surface (`SAF_BLIT_SCREEN32`).
-
 ## Bad input
 
 1.3 asserts in debug builds and reads out of bounds in release builds; saf_blit checks instead.
